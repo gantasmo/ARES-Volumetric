@@ -15,7 +15,7 @@ import { once } from "node:events";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { parseIvf } from "./ivf.js";
-import { ffmpegPath, vp9FrameIsKey, type TexCodec, type TextureGop } from "./texture-video.js";
+import { ffmpegPath, vp9FrameIsKey, videoCodecArgs, type TexCodec, type HwAccelMode, type TextureGop } from "./texture-video.js";
 
 export interface RawFrameReader {
   readonly frameBytes: number;
@@ -156,26 +156,23 @@ export interface RawGopOptions {
   workDir: string;
   /** Distinguishes concurrent encodes in `workDir`. */
   tag: string | number;
+  /** Optional hardware acceleration preference (falls back to software codec on failure). */
+  hwaccel?: HwAccelMode;
 }
 
-/** One batch of rgb24 frames -> one closed GOP of coded frames. Same codec settings as encodeTextureVideo. */
-export async function encodeRawTextureGop(o: RawGopOptions): Promise<TextureGop> {
-  const ivfPath = join(o.workDir, `gop-${o.tag}.ivf`);
+async function runRawFfmpeg(o: RawGopOptions, codecArgs: string[], ivfPath: string): Promise<void> {
   const args = [
     "-y", "-hide_banner", "-loglevel", "error",
     "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${o.width}x${o.height}`, "-framerate", String(o.fps), "-i", "-",
     "-frames:v", String(o.frames.length),
     "-pix_fmt", "yuv420p",
-    ...(o.codec === "av1"
-      ? ["-c:v", "libsvtav1", "-crf", String(o.crf), "-preset", "8", "-g", String(o.gopLength)]
-      : ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", String(o.crf), "-g", String(o.gopLength), "-deadline", "good", "-cpu-used", "4"]),
+    ...codecArgs,
     "-f", "ivf", ivfPath,
   ];
   const p = spawn(ffmpegPath(), args, { stdio: ["pipe", "ignore", "pipe"] });
   let stderr = "";
   p.stderr.on("data", (c: Buffer) => { stderr = (stderr + c.toString("utf8")).slice(-2000); });
   const done = new Promise<number | null>((resolve, reject) => { p.on("error", reject); p.on("close", resolve); });
-  // A dead encoder surfaces as EPIPE on its stdin; the exit code below is the real report.
   p.stdin.on("error", () => { /* reported through `done` */ });
   for (const f of o.frames) {
     if (!p.stdin.writable) break;
@@ -184,6 +181,19 @@ export async function encodeRawTextureGop(o: RawGopOptions): Promise<TextureGop>
   p.stdin.end();
   const code = await done;
   if (code !== 0) throw new Error(`ffmpeg texture encode exited ${code}: ${stderr.trim().split(/\r?\n/).pop() ?? ""}`);
+}
+
+/** One batch of rgb24 frames -> one closed GOP of coded frames. Same codec settings as encodeTextureVideo. */
+export async function encodeRawTextureGop(o: RawGopOptions): Promise<TextureGop> {
+  const ivfPath = join(o.workDir, `gop-${o.tag}.ivf`);
+  const swArgs = await videoCodecArgs(o.codec, o.crf, o.gopLength, "none");
+  const prefArgs = o.hwaccel && o.hwaccel !== "none" ? await videoCodecArgs(o.codec, o.crf, o.gopLength, o.hwaccel) : swArgs;
+  try {
+    await runRawFfmpeg(o, prefArgs, ivfPath);
+  } catch (e) {
+    if (prefArgs !== swArgs) await runRawFfmpeg(o, swArgs, ivfPath);
+    else throw e;
+  }
   const ivf = parseIvf(new Uint8Array(await readFile(ivfPath)));
   await rm(ivfPath, { force: true });
   if (ivf.frames.length !== o.frames.length) throw new Error(`texture encode produced ${ivf.frames.length} coded frames for ${o.frames.length} inputs`);

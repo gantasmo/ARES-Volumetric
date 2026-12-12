@@ -3784,28 +3784,33 @@ async function main() {
   }
 
   window.__ares = player; // debug handle
-  const backend = (new URLSearchParams(location.search).get("gl2") === "1" || !navigator.gpu) ? "WebGL2 fallback" : "WebGPU";
+  const backend = (player.getBackend ? player.getBackend() : ((new URLSearchParams(location.search).get("gl2") === "1" || !navigator.gpu) ? "webgl2" : "webgpu")) === "webgpu" ? "WebGPU" : "WebGL2 fallback";
   const splatClip = !!(player.isSplat && player.isSplat());
-  $("title").textContent = "playing " + SRC.split("/").pop() + "·" + (splatClip ? "Gaussian splat profile (SPLT), " : "meshopt geometry + WebCodecs texture, ") + backend;
-  if (splatClip) {
-    // Splat clips have no triangles: the surface-selection tools and wireframe/unlit modes are
+  const volumeClip = !!(player.isVolume && player.isVolume());
+  const profileLabel = volumeClip ? "voxel volume profile (VX08), " : splatClip ? "Gaussian splat profile (SPLT), " : "meshopt geometry + WebCodecs texture, ";
+  $("title").textContent = "playing " + SRC.split("/").pop() + "·" + profileLabel + backend;
+  if (splatClip || volumeClip) {
+    // Non-mesh clips have no triangles: the surface-selection tools and wireframe/unlit modes are
     // mesh concepts. Crop, transform, trim and the clay view keep working. Text, not hiding, so
     // the rail's layout stays put and the reason is readable.
-    document.body.dataset.profile = "splat";
+    document.body.dataset.profile = volumeClip ? "volume" : "splat";
+    const kindName = volumeClip ? "volume" : "splat";
     for (const b of document.querySelectorAll('#editPanel button.tool[data-tool]')) {
       if (b.dataset.tool === "nav") continue;
       b.disabled = true;
-      b.title += "· mesh clips only: a splat clip has no triangles to select.";
+      b.title += `· mesh clips only: a ${kindName} clip has no triangles to select.`;
     }
     for (const mode of ["wire", "unlit", "normals", "uv", "depth", "points"]) {
       const b = document.querySelector(`#shadeSeg button[data-shade="${mode}"]`);
-      if (b) { b.disabled = true; b.title += "· not applicable to splat clips."; }
+      if (b) { b.disabled = true; b.title += `· not applicable to ${kindName} clips.`; }
     }
     for (const id of ["selGrow", "selShrink", "selInvert", "selMirror", "exportObj"]) { const b = $(id); if (b) b.disabled = true; }
     const rail = document.getElementById("editPanel");
     const note = document.createElement("div");
     note.className = "note";
-    note.textContent = "Splat clip: crop, transform and trim apply. Box, brush and SAM selection need mesh triangles and are off for this clip.";
+    note.textContent = volumeClip
+      ? "Volume clip: orbit inspection applies. Mesh triangle selection and mesh shading modes are off for this clip."
+      : "Splat clip: crop, transform and trim apply. Box, brush and SAM selection need mesh triangles and are off for this clip.";
     const firstTool = rail && rail.querySelector('button.tool[data-tool]');
     const row = firstTool && firstTool.parentElement;
     if (row && row.parentElement) row.parentElement.insertBefore(note, row);

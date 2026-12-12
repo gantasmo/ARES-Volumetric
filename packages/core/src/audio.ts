@@ -40,6 +40,17 @@ export class AudioTrack {
     this.packets = packets.slice().sort((a, b) => a.ptsUs - b.ptsUs);
   }
 
+  /** Append packets arriving from newly streamed GOP chunks, keeping PTS order deduplicated. */
+  appendPackets(more: AudioPacketRef[]): void {
+    if (!more.length) return;
+    const seen = new Set(this.packets.map((p) => p.ptsUs));
+    let added = false;
+    for (const p of more) {
+      if (!seen.has(p.ptsUs)) { this.packets.push(p); seen.add(p.ptsUs); added = true; }
+    }
+    if (added) this.packets.sort((a, b) => a.ptsUs - b.ptsUs);
+  }
+
   get error(): string | null { return this.lastError; }
   get available(): boolean { return typeof AudioDecoder !== "undefined" && typeof AudioContext !== "undefined" && this.packets.length > 0; }
   get durationUs(): number { const l = this.packets[this.packets.length - 1]; return l ? l.ptsUs + l.durationUs : 0; }
@@ -57,7 +68,16 @@ export class AudioTrack {
     if (this.ctx && this.decoder) return true;
     if (!this.available) return false;
     try {
-      this.ctx ??= new AudioContext({ sampleRate: this.track.sampleRate });
+      if (!this.ctx) {
+        this.ctx = new AudioContext({ sampleRate: this.track.sampleRate });
+        // If autoplay policy kept the context suspended when start() was called, re-anchor the
+        // audio clock as soon as a user gesture resumes it so playback stays in sync.
+        this.ctx.addEventListener("statechange", () => {
+          if (this.running && this.ctx?.state === "running") {
+            this.anchorCtxSec = this.ctx.currentTime + 0.05;
+          }
+        });
+      }
       if (!this.gain) {
         this.gain = this.ctx.createGain(); this.gain.connect(this.ctx.destination); this.applyGain();
         // Sources → pre → gain → out; the analyser taps `pre` so a muted track still reports a level.
@@ -84,12 +104,12 @@ export class AudioTrack {
   setVolume(v: number): void { this.volume = v; this.applyGain(); }
   setMuted(m: boolean): void { this.muted = m; this.applyGain(); }
   get isMuted(): boolean { return this.muted; }
-  get isRunning(): boolean { return this.running; }
+  get isRunning(): boolean { return this.running && this.ctx?.state === "running"; }
 
   /** Start (or re-anchor) playback at media time `mediaUs`. Safe to call repeatedly. */
   start(mediaUs: number): void {
     if (!this.ensure() || !this.ctx) return;
-    if (this.ctx.state === "suspended") void this.ctx.resume();
+    if (this.ctx.state === "suspended") void this.ctx.resume().catch(() => { /* autoplay blocked until gesture */ });
     this.cancelScheduled();
     this.resetDecoder();
     this.anchorMediaUs = mediaUs;
@@ -99,7 +119,7 @@ export class AudioTrack {
     let i = 0;
     while (i + 1 < this.packets.length && this.packets[i + 1]!.ptsUs <= mediaUs) i++;
     this.fedIdx = i;
-    this.pump(mediaUs);
+    if (this.ctx.state === "running") this.pump(mediaUs);
   }
 
   /** Stop scheduling and silence what is queued (pause / dispose). */
@@ -110,7 +130,7 @@ export class AudioTrack {
 
   /** Instantaneous loudness 0..1 (RMS of the last analyser window, pre-gain), 0 when idle. */
   level(): number {
-    if (!this.analyser || !this.running) return 0;
+    if (!this.analyser || !this.isRunning) return 0;
     if (!this.levelBuf || this.levelBuf.length !== this.analyser.fftSize) this.levelBuf = new Uint8Array(this.analyser.fftSize);
     this.analyser.getByteTimeDomainData(this.levelBuf);
     let sum = 0;
@@ -118,15 +138,15 @@ export class AudioTrack {
     return Math.min(1, Math.sqrt(sum / this.levelBuf.length) * 2.5);
   }
 
-  /** Media time implied by the audio clock while running, else null. */
+  /** Media time implied by the audio clock while context is actually running, else null. */
   currentMediaUs(): number | null {
-    if (!this.running || !this.ctx) return null;
+    if (!this.running || !this.ctx || this.ctx.state !== "running") return null;
     return this.anchorMediaUs + (this.ctx.currentTime - this.anchorCtxSec) * 1e6;
   }
 
   /** Keep the decode window ahead of the playhead; called every animation frame while playing. */
   pump(mediaUs: number): void {
-    if (!this.running || !this.decoder || this.decoder.state !== "configured") return;
+    if (!this.isRunning || !this.decoder || this.decoder.state !== "configured") return;
     // Drop finished sources.
     const now = this.ctx!.currentTime;
     this.scheduled = this.scheduled.filter((s) => s.endCtx > now);

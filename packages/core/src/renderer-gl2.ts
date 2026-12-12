@@ -14,6 +14,8 @@
  * directly where supported (modern Chrome), else via a createImageBitmap copy.
  */
 import type { Aabb } from "./quant.js";
+import type { VoxelVolume } from './volume.js';
+import { VolumeRenderer } from './volume-renderer.js';
 import { invert, multiply, type Mat4 } from "./camera.js";
 import { buildOriginTripod, type GridParams } from "./overlay.js";
 import { shStrideBytes, type DecodedSplat } from "./splat.js";
@@ -72,6 +74,11 @@ export function reliefFromMeta(meta: Record<string, string> | Map<string, string
 }
 
 export interface AresRenderer {
+  readonly backend: "webgpu" | "webgl2";
+  /** True when the renderer sorts splats directly on the GPU (no CPU SplatSorter needed). */
+  readonly gpuSplatSort?: boolean;
+  uploadVolume?(volume: VoxelVolume): void;
+  renderVolume?(viewProj: Float32Array, box: Aabb): void;
   resize(width: number, height: number): void;
   setNormalEncoding(encoding: number): void;
   /** World-space crop-box preview (mesh editor); null disables. */
@@ -489,6 +496,14 @@ const roundUp16 = (n: number) => (n + 15) & ~15;
 const A_ORDER = 0;
 
 export class WebGL2Renderer implements AresRenderer {
+  private volumeRenderer: VolumeRenderer | null = null;
+  uploadVolume(volume: VoxelVolume): void {
+    this.volumeRenderer ??= new VolumeRenderer(this.gl);
+    this.volumeRenderer.upload(volume);
+  }
+  renderVolume(viewProj: Float32Array, box: Aabb): void {
+    this.volumeRenderer?.render(this.model ? multiply(viewProj,this.model) : viewProj,box);
+  }
   private programs = new Map<number, ProgramInfo>();
   private normalEncoding = 0;
   private texMix = 1;          // viewport shading: 1 = textured, 0 = untextured clay
@@ -545,6 +560,7 @@ export class WebGL2Renderer implements AresRenderer {
   private splatCount = 0;
   private splatShDegree = 0;
   private splatShTexels = 0;
+  readonly backend = "webgl2" as const;
   private splatParams: SplatParams = { scaleMul: 1, opacityMul: 1 };
   private fxData = new Float32Array(32);
 
@@ -1132,6 +1148,7 @@ void main(){
 
   dispose(): void {
     if (this.disposed) return;
+    this.volumeRenderer?.dispose();
     this.disposed = true;
     const gl = this.gl;
     if (this.lineIdxBuf) gl.deleteBuffer(this.lineIdxBuf);

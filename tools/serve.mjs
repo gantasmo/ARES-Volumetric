@@ -77,6 +77,8 @@ const HEADERS = {
 // calls /runpod/*, and this process forwards to RunPod with the key. Key source order: RUNPOD_API_KEY
 // env var, else the file at RUNPOD_KEY_FILE (default .runpod/runpod.key — a git-ignored dir). ----
 const RUNPOD_KEY_FILE = process.env.RUNPOD_KEY_FILE || join(ROOT, ".runpod", "runpod.key");
+/** Shared 15 s RunPod diagnostics cache across all connected /diagnostics SSE streams. */
+const rpCache = { at: 0, data: null };
 async function readRunpodKey() {
   if (process.env.RUNPOD_API_KEY) return process.env.RUNPOD_API_KEY.trim();
   try { return (await readFile(RUNPOD_KEY_FILE, "utf8")).trim(); } catch { return null; }
@@ -988,7 +990,7 @@ function samJson(method, pathname, body, timeoutMs = 5000) {
 // /sam/track/ joins /sam/start for the same reason: opening a track session pins 2,263 MiB of
 // device memory (measured, tools/sam-service/track_smoke.py) and a run is 291.6 ms/frame of GPU
 // for the length of a clip. The rest of /sam/* stays unguarded — one forward pass, no state.
-const GUARDED = /^\/(encode|convert-4ds|depth-convert|avatar-convert|depth\/(upload|source)|probe-video|enhance|sam\/(start|track\/)|forge\/start|setup\/|runpod\/(launch|stop|action|logs|key)|pick|log|edits\/|showcase|deps\/|install|shell\/|hf-token|import-ares|delete-ares|save-thumb|open-info|resolve-dir|resolve-drop|local-bytes)/;
+const GUARDED = /^\/(encode|convert-4ds|probe-4ds|depth-convert|avatar-convert|depth\/(upload|source)|probe-video|enhance|sam\/(start|track\/)|forge\/start|setup\/|runpod\/(launch|stop|action|logs|key)|pick|log|edits\/|showcase|history\/add|analyse|diagnostics|deps\/|install|shell\/|hf-token|import-ares|delete-ares|save-thumb|open-info|resolve-dir|resolve-drop|local-bytes)/;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 function sameOrigin(req) {
   const sfs = req.headers["sec-fetch-site"];
@@ -1196,12 +1198,13 @@ async function handle(req, res) {
       // and answering a 502 into a dead ServerResponse raises on the write instead.
       if (res.headersSent || res.destroyed || res.writableEnded) { res.destroy(); return; }
       const refused = e.code === "ECONNREFUSED";
-      // Auto-start on real work (POST /segment); plain health GETs stay passive so
-      // status polling never spawns anything.
-      if (refused && req.method === "POST" && !samHold) samEnsure(null, { purpose: path.startsWith("/sam/track/") ? "track" : path.startsWith("/sam/depth/") ? "depth" : "sam" }).catch(() => {});
+      // Auto-start on real work (POST /segment) ONLY for same-origin requests: a cross-origin
+      // simple POST (text/plain) to an unguarded /sam/* path must never install deps or spawn PowerShell.
+      const allowAutoStart = req.method === "POST" && !samHold && sameOrigin(req);
+      if (refused && allowAutoStart) samEnsure(null, { purpose: path.startsWith("/sam/track/") ? "track" : path.startsWith("/sam/depth/") ? "depth" : "sam" }).catch(() => {});
       res.writeHead(refused ? 503 : 502, { ...HEADERS, "Content-Type": "application/json" });
       res.end(JSON.stringify(refused
-        ? { error: samHold ? `sam service held down while ${samHold} has the cards` : "sam service not running", starting: req.method === "POST" && !samHold, start: "/sam/start" }
+        ? { error: samHold ? `sam service held down while ${samHold} has the cards` : "sam service not running", starting: allowAutoStart, start: "/sam/start" }
         : { error: "sam proxy failed", detail: e.message }));
     });
     req.pipe(up);
@@ -1565,12 +1568,12 @@ async function handle(req, res) {
 
   // System diagnostics feed for the dashboard rail: GPU (util/temp/VRAM), RAM, disk, the coherent
   // bake stage+ETA, and RunPod on/off — one snapshot every 2s over SSE. RunPod is refreshed on a
-  // 15s cadence (cached) so the panel never rate-limits the API; all local reads are cheap.
+  // 15s cadence (shared module-level cache so concurrent clients never multiply RunPod API calls).
   if (path === "/diagnostics") {
     res.writeHead(200, { ...HEADERS, "Content-Type": "text/event-stream", Connection: "keep-alive" });
     const send = (ev, data) => { if (!res.writableEnded) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`); };
     const logPath = join(ROOT, "apps", "demo", ".coherent-bake.log");
-    let closed = false, timer = null; const rpCache = { at: 0, data: null };
+    let closed = false, timer = null;
     req.on("close", () => { closed = true; if (timer) clearInterval(timer); });
     const gpuSnap = () => new Promise((resolve) => {
       const p = spawn("nvidia-smi", ["--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"], { windowsHide: true });
@@ -1775,7 +1778,16 @@ data: ${JSON.stringify(data)}
         if (cancelled) return;
         send("step", { id: it.id, label: it.label, index: done, total: todo.length });
         line(`── ${it.label} (${it.sizeMB || "?"} MB) ──`);
-        const r = await installOne(ROOT, it, line);
+        // Share ensureInFlight with ensureComponents so a manual Settings install and a route
+        // auto-ensure never race two installers into the same environment simultaneously.
+        let job = ensureInFlight.get(it.id);
+        if (job) line(`${it.label}: install already running, waiting for it`);
+        else {
+          job = installOne(ROOT, it, line).catch((e) => ({ ok: false, error: String((e && e.message) || e) }))
+            .finally(() => ensureInFlight.delete(it.id));
+          ensureInFlight.set(it.id, job);
+        }
+        const r = await job;
         if (it.id === "ffmpeg") ffTools({ fresh: true });
         if (!r.ok) {
           line(`✗ ${it.label}: ${r.error}`);
@@ -1954,28 +1966,31 @@ data: ${JSON.stringify(data)}
     res.writeHead(200, { ...HEADERS, "Content-Type": "text/event-stream", Connection: "keep-alive" });
     const send = (ev, data) => { if (!res.writableEnded) res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`); };
     const relay = (d) => String(d).split(/\r?\n/).forEach((l) => l.trim() && send("log", l));
-    let child = null;
-    req.on("close", () => { try { child?.kill(); } catch { /* ignore */ } });
+    let child = null, closed = false;
+    req.on("close", () => { closed = true; try { child?.kill(); } catch { /* ignore */ } });
     // One stage = one child process whose output relays to the same SSE stream.
     const runStage = (stageArgs) => new Promise((resolve, reject) => {
+      if (closed) { resolve(-1); return; }
       child = spawn(process.execPath, stageArgs, { cwd: ROOT, windowsHide: true, env: toolEnv() });
       child.stdout.on("data", relay);
       child.stderr.on("data", relay);
       child.on("error", reject);
-      child.on("close", resolve);
+      child.on("close", (code) => { child = null; resolve(code); });
     });
     (async () => {
       let tmpDir = null;
       try {
         // The encoder build (rebuilt when its sources are newer) and ffmpeg (texture video, audio)
         // are installed here, inside this stream, when absent.
-        if (!(await ensureOrEnd(["encoder", "ffmpeg"], send, res))) return;
+        if (!(await ensureOrEnd(["encoder", "ffmpeg"], send, res)) || closed) return;
         let encDir = dir;
         if (coherent) {
           // The runner needs the actual frames dir (it does not descend like the encoder does)
           // and mesh-fNNNNN.obj + atlas-fNNNNN.png naming: it fails loudly (relayed) otherwise.
           const framesSrc = await resolveFramesDir(dir);
+          if (closed) return;
           tmpDir = await mkdtemp(join(tmpdir(), "ares-coherent-"));
+          if (closed) return;
           const cohFrames = join(tmpDir, "frames");
           const cohArgs = [join(ROOT, "tools/coherent/coherent-clip.mjs"), framesSrc, cohFrames, "--ckpt", join(tmpDir, "ckpt")];
           const cohPass = (k, f) => { const v = q.get(k); if (v != null && v !== "") cohArgs.push(f, v); };
@@ -1985,10 +2000,12 @@ data: ${JSON.stringify(data)}
           send("log", "[coherent] stable-template pre-pass (registration + atlas rebake): this is the long stage…");
           if (q.get("decimate")) send("log", "[coherent] note: decimate re-collapses each frame independently and can undo the shared topology (frames may fall back to intra)");
           const code = await runStage(cohArgs);
+          if (closed) return;
           if (code !== 0) { send("error", { code, stage: "coherent", message: `coherent pre-pass exited ${code}; see log above` }); res.end(); return; }
           encDir = cohFrames;
           send("log", "[coherent] pre-pass done: encoding coherent frames…");
         }
+        if (closed) return;
         // Provenance enrichment: stamp the encoder's <out>.ares.meta.json sidecar with which pipeline
         // produced this clip and (coherent) the resolved registration recipe from the pre-pass manifest.
         let metaExtraArgs = [];
@@ -2672,12 +2689,13 @@ data: ${JSON.stringify(data)}
 
     try {
       send("start", { path: srcPath, name, out: "/" + outRel, maxFrames: maxFramesArg || null, mirrorX });
-      if (!(await ensureOrEnd(["python-env", "encoder", "ffmpeg"], send, res))) return;
+      if (!(await ensureOrEnd(["python-env", "encoder", "ffmpeg"], send, res)) || closed) return;
       // The codec DLL is licensed and cannot be fetched: the client collects it with a file dialog
       // (needsFile) and re-issues this request. /probe-4ds asks first, so this is the backstop.
       const lack = fourdsNeeds();
       if (lack.needsFile) { send("error", { message: "4DViews codec DLL not located", stage: "setup", needsFile: lack.needsFile }); res.end(); return; }
       tmpDir = await mkdtemp(join(tmpdir(), "ares-4ds-"));
+      if (closed) return;
 
       // --- decode phase: decode_4ds.py prints "[decode_4ds] N/M frames (...)" progress lines:
       // forward every line as a log event and pull frame/of out of the matching ones as progress.
@@ -2872,6 +2890,7 @@ data: ${JSON.stringify(data)}
         const f = await forgeEnsure(send);
         if (f !== true) { sendEnsureFailure(send, f); res.end(); return; }
       } else if (!(await ensureOrEnd(ENHANCE_COMPONENTS[tier], send, res))) return;
+      if (closed) return;
       const FFMPEG = ffTools()?.ffmpeg;
 
       // ---- CUDA tiers: one worker for the whole folder ---------------------------------
@@ -2989,11 +3008,18 @@ data: ${JSON.stringify(data)}
     return;
   }
 
-  // Resolve inside ROOT only (reject traversal).
+  // Resolve inside ROOT only (reject traversal) and block dotfiles/dot-directories such as
+  // .runpod/runpod.key, .runpod/id_pod, .git, and .env (allowing only apps/demo/.thumbs/).
   const fsPath = normalize(join(ROOT, path));
   if (fsPath !== ROOT && !fsPath.startsWith(ROOT.endsWith(sep) ? ROOT : ROOT + sep)) {
     res.writeHead(403, HEADERS);
     res.end("forbidden");
+    return;
+  }
+  const relSegments = fsPath.slice(ROOT.length).split(/[\\/]/).filter(Boolean);
+  if (relSegments.some((seg) => seg.startsWith(".") && seg !== ".thumbs")) {
+    res.writeHead(404, { ...HEADERS, "Content-Type": "text/plain" });
+    res.end(`404 ${path}`);
     return;
   }
 

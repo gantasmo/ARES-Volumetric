@@ -21,7 +21,7 @@ export interface Superblock {
   meta: Record<string, string>;
 }
 
-export enum TextureBlobFormat { None = 0, PNG = 1, VideoVP9 = 2, VideoAV1 = 3 }
+export enum TextureBlobFormat { None = 0, PNG = 1, VideoVP9 = 2, VideoAV1 = 3, VideoHEVC = 4, VideoAVC = 5, VideoAV2 = 6 }
 
 /** One coded video frame inside a chunk's texture block (WebCodecs EncodedVideoChunk source). */
 export interface TextureFrameRef { data: Uint8Array; isKey: boolean; frameIndex: number; }

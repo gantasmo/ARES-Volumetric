@@ -157,3 +157,6 @@ archive/
 # Ignore vscode AI rules (forward slashes: git reads \ as an escape, so the backslash
 # form of this line silently matched nothing).
 .github/instructions/codacy.instructions.md
+
+# Local live-capture test outputs, sample mp4s, and debug pulls
+captures/

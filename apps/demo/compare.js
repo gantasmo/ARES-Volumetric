@@ -204,7 +204,7 @@ export async function initCompare() {
   try { await createA(selA.value); await createB(selB.value); } catch (e) { showErr(e); return; }
   cancelAnimationFrame(raf);
   lastNow = performance.now();
-  drive(lastNow);
+  if (active) drive(lastNow);
 }
 
 function showErr(e) {

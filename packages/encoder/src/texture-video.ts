@@ -10,7 +10,7 @@
 import { execFile } from "node:child_process";
 import { readFile, rm, mkdtemp } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { parseIvf } from "./ivf.js";
@@ -18,6 +18,7 @@ import { parseIvf } from "./ivf.js";
 const run = promisify(execFile);
 
 export type TexCodec = "vp9" | "av1";
+export type HwAccelMode = "none" | "auto" | "nvenc" | "qsv" | "amf" | "videotoolbox";
 
 export interface TextureFrame { data: Uint8Array; isKey: boolean; }
 export interface TextureGop { frames: TextureFrame[]; }
@@ -52,6 +53,47 @@ export interface EncodeTextureOptions {
    * unchanged (one keyframe per GOP, at the GOP start, exactly as before).
    */
   repackFrames?: ReadonlySet<number>;
+  /** Number of GOP ffmpeg processes to run concurrently (default: min(4, max(1, floor(cores/2)))). */
+  concurrency?: number;
+  /** Optional hardware encoder preference for AV1 (falls back cleanly to libsvtav1 when unavailable). Default "none". */
+  hwaccel?: HwAccelMode;
+}
+
+let cachedEncoders: Set<string> | null = null;
+/** Probe ffmpeg's compiled video encoders once and cache the set. */
+export async function probeFfmpegEncoders(): Promise<Set<string>> {
+  if (cachedEncoders) return cachedEncoders;
+  try {
+    const { stdout } = await run(ffmpegPath(), ["-hide_banner", "-encoders"], { maxBuffer: 1 << 22 });
+    const out = new Set<string>();
+    for (const line of stdout.split(/\r?\n/)) {
+      const m = /^\s*[A-Z.]{6}\s+([a-z0-9_]+)\s/.exec(line);
+      if (m) out.add(m[1]!);
+    }
+    cachedEncoders = out;
+    return out;
+  } catch {
+    cachedEncoders = new Set();
+    return cachedEncoders;
+  }
+}
+
+/** Pick ffmpeg encoder flags for the requested codec + optional hardware acceleration. */
+export async function videoCodecArgs(codec: TexCodec, crf: number, gopLength: number, hwaccel: HwAccelMode = "none"): Promise<string[]> {
+  if (codec === "av1" && hwaccel !== "none") {
+    const encs = await probeFfmpegEncoders();
+    const order: [HwAccelMode, string, string[]][] = [
+      ["nvenc", "av1_nvenc", ["-c:v", "av1_nvenc", "-rc", "constqp", "-qp", String(crf), "-preset", "p4", "-g", String(gopLength)]],
+      ["qsv", "av1_qsv", ["-c:v", "av1_qsv", "-global_quality", String(crf), "-g", String(gopLength)]],
+      ["amf", "av1_amf", ["-c:v", "av1_amf", "-qp_i", String(crf), "-qp_p", String(crf), "-g", String(gopLength)]],
+    ];
+    for (const [mode, name, args] of order) {
+      if ((hwaccel === "auto" || hwaccel === mode) && encs.has(name)) return args;
+    }
+  }
+  return codec === "av1"
+    ? ["-c:v", "libsvtav1", "-crf", String(crf), "-preset", "8", "-g", String(gopLength)]
+    : ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", String(crf), "-g", String(gopLength), "-deadline", "good", "-cpu-used", "4"];
 }
 
 /** Exported for texel-copy.ts (frame-copy op, texel half): reuses the same ffmpeg discovery
@@ -97,57 +139,69 @@ export async function encodeTextureVideo(opts: EncodeTextureOptions): Promise<Te
   const codec = opts.codec ?? "vp9";
   const size = opts.size ?? 1024;
   const crf = opts.crf ?? 32;
+  const hwaccel = opts.hwaccel ?? "none";
   const ff = ffmpegPath();
   const work = await mkdtemp(join(tmpdir(), "ares-tex-"));
-  const gops: TextureGop[] = [];
   let width = size, height = size;
   const fourcc = codec === "av1" ? "AV01" : "VP09";
   const repack = opts.repackFrames;
 
-  try {
-    for (let start = 0; start < opts.frameCount; start += opts.gopLength) {
-      const n = Math.min(opts.gopLength, opts.frameCount - start);
-      const ivfPath = join(work, `gop${start}.ivf`);
+  const jobs: { idx: number; start: number; n: number }[] = [];
+  for (let start = 0, idx = 0; start < opts.frameCount; start += opts.gopLength, idx++) {
+    jobs.push({ idx, start, n: Math.min(opts.gopLength, opts.frameCount - start) });
+  }
+  const gops: TextureGop[] = new Array(jobs.length);
+  const swCodecArgs = await videoCodecArgs(codec, crf, opts.gopLength, "none");
+  let activeCodecArgs = hwaccel !== "none" ? await videoCodecArgs(codec, crf, opts.gopLength, hwaccel) : swCodecArgs;
+  const workers = Math.max(1, Math.min(jobs.length || 1, opts.concurrency ?? Math.min(4, Math.max(1, Math.floor(cpus().length / 2)))));
 
-      // Force a codec keyframe at every repack frame WITHIN this GOP (fix 2). The container's
-      // GOP index / texture block is hard 1:1 aligned to geometry GOPs (muxer.ts: one
-      // `textureVideo.gops[chunkIdx]` per geometry chunk) — splitting into extra video segments
-      // across a GOP boundary isn't representable without a format change, so we keep one ffmpeg
-      // invocation per GOP (already a fresh keyframe at local offset 0) and add MID-GOP forced
-      // keyframes via `-force_key_frames` instead. `n` in the expr is ffmpeg's own frame counter
-      // for THIS invocation (0-based), matching our GOP-local offsets exactly.
-      const localForced: number[] = [];
-      if (repack) for (let f = start + 1; f < start + n; f++) if (repack.has(f)) localForced.push(f - start);
-
-      const args = [
-        "-y", "-hide_banner", "-loglevel", "error",
-        "-framerate", String(opts.fps),
-        "-start_number", String(opts.startNumber + start),
-        "-i", join(opts.dir, opts.pattern),
-        "-frames:v", String(n),
-        "-vf", `scale=${size}:${size}:flags=lanczos`,
-        "-pix_fmt", "yuv420p",
-        ...(codec === "av1"
-          ? ["-c:v", "libsvtav1", "-crf", String(crf), "-preset", "8", "-g", String(opts.gopLength)]
-          : ["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", String(crf), "-g", String(opts.gopLength), "-deadline", "good", "-cpu-used", "4"]),
-        ...(localForced.length ? ["-force_key_frames", "expr:" + localForced.map((k) => `eq(n,${k})`).join("+")] : []),
-        "-f", "ivf", ivfPath,
-      ];
-      await run(ff, args, { maxBuffer: 1 << 28 });
-      const ivf = parseIvf(new Uint8Array(await readFile(ivfPath)));
-      width = ivf.width; height = ivf.height;
-      const forcedSet = new Set(localForced);
-      gops.push({
-        frames: ivf.frames.map((f, i) => ({
-          data: f.data,
-          // Frame 0 of every GOP is always a fresh-encoder-session keyframe. For VP9, verify every
-          // OTHER frame directly against the bitstream (authoritative — force_key_frames placement
-          // can in principle shift); AV1 OBU parsing isn't implemented, so trust the request there.
-          isKey: i === 0 || (codec === "vp9" ? vp9FrameIsKey(f.data) : forcedSet.has(i)),
-        })),
-      });
-      await rm(ivfPath, { force: true });
+  const runJob = async (job: { idx: number; start: number; n: number }) => {
+    const ivfPath = join(work, `gop${job.start}.ivf`);
+    const localForced: number[] = [];
+    if (repack) for (let f = job.start + 1; f < job.start + job.n; f++) if (repack.has(f)) localForced.push(f - job.start);
+    const buildArgs = (cArgs: string[]) => [
+      "-y", "-hide_banner", "-loglevel", "error",
+      "-framerate", String(opts.fps),
+      "-start_number", String(opts.startNumber + job.start),
+      "-i", join(opts.dir, opts.pattern),
+      "-frames:v", String(job.n),
+      "-vf", `scale=${size}:${size}:flags=lanczos`,
+      "-pix_fmt", "yuv420p",
+      ...cArgs,
+      ...(localForced.length ? ["-force_key_frames", "expr:" + localForced.map((k) => `eq(n,${k})`).join("+")] : []),
+      "-f", "ivf", ivfPath,
+    ];
+    try {
+      await run(ff, buildArgs(activeCodecArgs), { maxBuffer: 1 << 28 });
+    } catch (e) {
+      // If hardware encode failed (e.g. driver/session limit), fall back cleanly to software codec.
+      if (activeCodecArgs !== swCodecArgs) {
+        activeCodecArgs = swCodecArgs;
+        await run(ff, buildArgs(swCodecArgs), { maxBuffer: 1 << 28 });
+      } else {
+        throw e;
+      }
     }
+    const ivf = parseIvf(new Uint8Array(await readFile(ivfPath)));
+    width = ivf.width; height = ivf.height;
+    const forcedSet = new Set(localForced);
+    gops[job.idx] = {
+      frames: ivf.frames.map((f, i) => ({
+        data: f.data,
+        isKey: i === 0 || (codec === "vp9" ? vp9FrameIsKey(f.data) : forcedSet.has(i)),
+      })),
+    };
+    await rm(ivfPath, { force: true });
+  };
+
+  try {
+    let cursor = 0;
+    await Promise.all(Array.from({ length: workers }, async () => {
+      while (cursor < jobs.length) {
+        const job = jobs[cursor++]!;
+        await runJob(job);
+      }
+    }));
   } finally {
     await rm(work, { recursive: true, force: true });
   }

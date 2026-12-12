@@ -8,10 +8,10 @@ Consolidated, byte-exact reference for implementers. Little-endian; `varint` = L
 struct AresHeader {          // 64 bytes, fixed
   u8   magic[4];             // 'A','R','E','S'
   u8   version_major;        // 0
-  u8   version_minor;        // 1
-  u16  header_flags;         // bit0 live | bit1 has_audio | bit2 coi_hint | bit3 has_aux
-  u8   geometry_profile;     // 0 mesh-IPB | 1 splat-IPB | 2 video-geometry(exp)
-  u8   texture_codec;        // 0 none|1 AV1|2 VP9|3 HEVC|4 AVC
+  u8   version_minor;        // 2 (3 for VoxelVolume / additive extensions)
+  u16  header_flags;         // bit0 live | bit1 has_audio | bit2 coi_hint | bit3 has_aux | bit4 has_tiers
+  u8   geometry_profile;     // 0 mesh-IPB | 1 splat-IPB | 2 video-geometry(exp) | 3 voxel-volume
+  u8   texture_codec;        // 0 none|1 AV1|2 VP9|3 HEVC|4 AVC|5 AV2
   u8   intra_codec;          // 0 meshopt|1 draco|2 raw
   u8   entropy_codec;        // 0 range/ANS|1 none
   f32  fps;
@@ -28,14 +28,18 @@ struct AresHeader {          // 64 bytes, fixed
 ### A.2 GOP index record
 
 ```
-struct GopRecord {
+struct GopIndex {
+  u32       gop_count;
+  GopRecord records[gop_count];
+}
+
+struct GopRecord {           // 28 bytes
   u64  start_pts_us;
   u32  frame_start;
   u16  frame_count;
   u16  flags;                // bit0 forced_keyframe | bit1 has_aux
   u64  byte_offset;          // single-file mode
   u32  byte_length;
-  u32  tier_offset[tier_count];
 }
 ```
 

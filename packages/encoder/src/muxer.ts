@@ -9,10 +9,22 @@ import {
   FourCC, CHUNK_MAGIC, TextureBlobFormat, ByteWriter, quantizePositions, type Aabb,
 } from "@ares/core";
 import { encodeGeometryBlock, encodePFrameBlock, computeSmoothNormals, meshoptEncoderReady, type EncodeMeshFrame } from "./geometry-encode.js";
+import { decimateFrame, simplifierReady } from "./decimate.js";
 import { buildTemporalGops, type TemporalOptions, type TemporalGop } from "./temporal.js";
 import { encodeSplatStateBlock, encodeSplatPBlock, quantizeSplatFrame, matchSplatsByIndex, matchSplatsNearest, orderForPFrame, splatAabb, mortonOrder, permuteSplatFrame, type SplatFrame, type SplatTemporalOptions } from "./splat-frame.js";
 import { buildAudioBlock, packetsInWindow, type AudioTrackData } from "./audio-mux.js";
 import { openSync, closeSync, writeSync, readSync, rmSync } from "node:fs";
+import { encodeVolumeBlock } from './volume-encode.js';
+import type { VoxelVolume } from '@ares/core';
+
+/** Static, directly reconstructed RGB-density field in the ARES volume profile. */
+export async function muxVolume(volume: VoxelVolume, box: Aabb, meta: Record<string,string> = {}): Promise<Uint8Array> {
+  if (![...box.min,...box.max].every(Number.isFinite) || box.min.some((v,i)=>v>=box.max[i]!)) throw new Error('Invalid volume bounds');
+  const payload=await encodeVolumeBlock(volume);
+  const bytes=assembleChunk(0n,1,box,[{type:BlockType.GeometryI,trackId:0,payload}]);
+  return layoutFile({fps:1,meta},[{bytes,startPts:0n,frameStart:0,frameCount:1}],box,14,1,0,
+    GeometryProfile.VoxelVolume,FourCC.Voxel,{temporalFrames:0,intraFrames:1,meanTrackError:0}).bytes;
+}
 
 export interface MuxTextureVideo {
   fourcc: string; // "VP09" | "AV01"
@@ -22,10 +34,35 @@ export interface MuxTextureVideo {
   gops: { frames: { data: Uint8Array; isKey: boolean }[] }[];
 }
 
+export interface MuxLodTier {
+  /** Ascending tier index (>= 1; tier 0 is always `clip.frames`). */
+  tier: number;
+  /** Same frame count as `clip.frames`, simplified/decimated for this LOD rung. */
+  frames: EncodeMeshFrame[];
+  /** Optional metadata label (e.g. "0.5x") and decimation ratio recorded in superblock.meta["ares.tiers"]. */
+  label?: string;
+  ratio?: number;
+}
+
+/** Build coarser LOD tier frame sequences from full-resolution frames using meshopt simplification. */
+export async function buildLodTiers(frames: EncodeMeshFrame[], ratios: number[]): Promise<MuxLodTier[]> {
+  const clean = [...new Set(ratios.filter((r) => Number.isFinite(r) && r > 0 && r < 1))].sort((a, b) => b - a);
+  if (!clean.length) return [];
+  await simplifierReady();
+  return clean.map((ratio, i) => ({
+    tier: i + 1,
+    ratio,
+    label: `${Math.round(ratio * 100)}%`,
+    frames: frames.map((f) => decimateFrame(f, ratio)),
+  }));
+}
+
 export interface MuxClip {
   fps: number;
   /** Mesh profile frames (spec §6.2–§6.7). Mutually exclusive with `splatFrames`. */
   frames?: EncodeMeshFrame[];
+  /** Optional coarser LOD tiers packed into the same GOP chunks (spec §9.3, §11.5). */
+  extraTiers?: MuxLodTier[];
   /** Splat profile frames (spec §6.8): one intra block per frame, chunked at gopLength. */
   splatFrames?: SplatFrame[];
   /** Splat profile: cap on the SH degree carried (0–3, default: what the frames have). */
@@ -98,14 +135,38 @@ export async function muxClipWithStats(clip: MuxClip): Promise<MuxResult> {
     throw new Error(`texture/geometry frame count mismatch: ${texFrames.length} coded texture frames for ${meshFrames.length} geometry frames`);
   }
 
+  const extraTiers = (clip.extraTiers ?? []).slice().sort((a, b) => a.tier - b.tier);
+  for (const t of extraTiers) {
+    if (t.tier < 1 || t.tier > 240) throw new Error(`extraTier tier must be in 1..240, got ${t.tier}`);
+    if (t.frames.length !== meshFrames.length) throw new Error(`extraTier ${t.tier} frame count ${t.frames.length} != ${meshFrames.length}`);
+  }
+
   gops.forEach((gop, chunkIdx) => {
     const start = gop.frameStart;
     const gopBox = gop.gopBox;
-    const g = encodeMeshGopBlocks(gop, bits);
+    const g = encodeMeshGopBlocks(gop, bits, 0);
     const blocks = g.blocks;
     const framesInChunk = g.frames;
     if (gop.temporal) temporalFrames += g.frames; else intraFrames += g.frames;
     if (gop.temporal && gop.trackError) { errAcc += gop.trackError; errN++; }
+
+    // Coarser LOD tiers ride inside the same GOP chunk under distinct track IDs (10 + tier),
+    // quantized over the same chunk AABB so switching tiers needs no global re-framing.
+    for (const et of extraTiers) {
+      const subFrames = et.frames.slice(start, start + framesInChunk);
+      const subGops = buildTemporalGops(subFrames, {
+        gopLength: framesInChunk,
+        track: clip.temporal?.track ?? false,
+        smoothTemporal: clip.temporal?.smoothTemporal ?? 0,
+        smoothSpatial: clip.temporal?.smoothSpatial ?? 0,
+        forceIntra: clip.temporal?.forceIntra ?? false,
+      });
+      const trackId = 10 + et.tier;
+      for (const sg of subGops) {
+        const subBlocks = encodeMeshGopBlocks({ ...sg, gopBox }, bits, trackId).blocks;
+        for (const sb of subBlocks) blocks.push(sb);
+      }
+    }
 
     // This chunk's OWN frames, by index — see the note above the loop.
     const tframes = texFrames ? texFrames.slice(start, start + framesInChunk) : null;
@@ -120,13 +181,22 @@ export async function muxClipWithStats(clip: MuxClip): Promise<MuxResult> {
     chunks.push({ bytes: assembleChunk(startPts, framesInChunk, gopBox, blocks), startPts, frameStart: start, frameCount: framesInChunk });
   });
 
-  return layoutFile(clip, chunks, globalBox, bits, gopLength, 0, GeometryProfile.MeshIPB, FourCC.Meshopt, { temporalFrames, intraFrames, meanTrackError: errN ? errAcc / errN : 0 });
+  const extraMeta: Record<string, string> = { ...(clip.meta ?? {}) };
+  if (extraTiers.length) {
+    const avgTris = (fs: EncodeMeshFrame[]) => Math.round(fs.reduce((s, f) => s + f.indices.length / 3, 0) / Math.max(1, fs.length));
+    extraMeta["ares.tiers"] = JSON.stringify([
+      { tier: 0, trackId: 0, label: "100%", ratio: 1, avgTriangles: avgTris(meshFrames) },
+      ...extraTiers.map((t) => ({ tier: t.tier, trackId: 10 + t.tier, label: t.label ?? `tier-${t.tier}`, ratio: t.ratio ?? null, avgTriangles: avgTris(t.frames) })),
+    ]);
+  }
+  const tierTracks = extraTiers.map((t) => ({ trackId: 10 + t.tier, tier: t.tier }));
+  return layoutFile({ ...clip, meta: extraMeta }, chunks, globalBox, bits, gopLength, 0, GeometryProfile.MeshIPB, FourCC.Meshopt, { temporalFrames, intraFrames, meanTrackError: errN ? errAcc / errN : 0 }, tierTracks);
 }
 
 type ChunkBlock = { type: BlockType; trackId: number; payload: Uint8Array };
 
 /** One planned GOP -> its geometry blocks (I + P for a persistent-topology GOP, all I otherwise). */
-function encodeMeshGopBlocks(gop: TemporalGop, bits: number): { blocks: ChunkBlock[]; frames: number } {
+function encodeMeshGopBlocks(gop: TemporalGop, bits: number, trackId = 0): { blocks: ChunkBlock[]; frames: number } {
   const gopBox = gop.gopBox;
   const blocks: ChunkBlock[] = [];
   if (gop.temporal && gop.framePositions && gop.uvs && gop.indices) {
@@ -136,14 +206,14 @@ function encodeMeshGopBlocks(gop: TemporalGop, bits: number): { blocks: ChunkBlo
     const posQs = fp.map((p) => quantizePositions(p, gopBox, bits));
     const normals = fp.map((p) => computeSmoothNormals(p, gop.indices!)); // smooth per-frame normals
     // I-frame (full: positions[0] + uvs[0] + normals[0] + persistent indices)
-    blocks.push({ type: BlockType.GeometryI, trackId: 0, payload: encodeGeometryBlock({ positions: fp[0]!, uvs: fuv ? fuv[0]! : gop.uvs, normals: normals[0], indices: gop.indices }, gopBox, bits) });
+    blocks.push({ type: BlockType.GeometryI, trackId, payload: encodeGeometryBlock({ positions: fp[0]!, uvs: fuv ? fuv[0]! : gop.uvs, normals: normals[0], indices: gop.indices }, gopBox, bits) });
     // P-frames (position deltas + [per-frame UVs when re-atlased] + normals)
-    for (let f = 1; f < posQs.length; f++) blocks.push({ type: BlockType.GeometryPB, trackId: 0, payload: encodePFrameBlock(posQs[f - 1]!, posQs[f]!, vcount, normals[f], fuv ? fuv[f]! : undefined) });
+    for (let f = 1; f < posQs.length; f++) blocks.push({ type: BlockType.GeometryPB, trackId, payload: encodePFrameBlock(posQs[f - 1]!, posQs[f]!, vcount, normals[f], fuv ? fuv[f]! : undefined) });
     return { blocks, frames: fp.length };
   }
   const member = gop.frames!;
   // Intra path re-uploads topology every frame → meshopt vertex reorder is lossless & free here (C1).
-  for (const fr of member) blocks.push({ type: BlockType.GeometryI, trackId: 0, payload: encodeGeometryBlock({ ...fr, normals: computeSmoothNormals(fr.positions, fr.indices) }, gopBox, bits, /*reorder*/ true) });
+  for (const fr of member) blocks.push({ type: BlockType.GeometryI, trackId, payload: encodeGeometryBlock({ ...fr, normals: computeSmoothNormals(fr.positions, fr.indices) }, gopBox, bits, /*reorder*/ true) });
   return { blocks, frames: member.length };
 }
 
@@ -397,12 +467,12 @@ async function muxSplatClip(clip: MuxClip): Promise<MuxResult> {
 
 /** Lay out header + superblock + GOP index + track dir + texture blob + chunks (shared by both profiles). */
 function layoutFile(clip: MuxClip, chunks: EncodedChunk[], globalBox: Aabb, bits: number, gopLength: number, shDegree: number,
-  profile: GeometryProfile, geomFourcc: string, stats: Omit<MuxResult, "bytes">): MuxResult {
+  profile: GeometryProfile, geomFourcc: string, stats: Omit<MuxResult, "bytes">, extraGeomTracks: { trackId: number; tier: number }[] = []): MuxResult {
   const frameCount = chunks.reduce((s, c) => s + c.frameCount, 0);
   const usPerFrame = 1e6 / clip.fps;
   // Sections (superblock offset patched after layout).
   const { bytes: sb, texOffsetPos } = writeSuperblock(globalBox, bits, gopLength, shDegree, clip.meta ?? {}, clip.texture, clip.textureVideo);
-  const trackDir = writeTrackDir(geomFourcc, clip.texture, clip.textureVideo, clip.audio);
+  const trackDir = writeTrackDir(geomFourcc, clip.texture, clip.textureVideo, clip.audio, extraGeomTracks);
   const texBlob = clip.texture ? clip.texture.png : new Uint8Array(0);
   const gopIndexSize = 4 + chunks.length * (8 + 4 + 2 + 2 + 8 + 4);
 
@@ -427,12 +497,17 @@ function layoutFile(clip: MuxClip, chunks: EncodedChunk[], globalBox: Aabb, bits
   if (clip.texture) new DataView(sb.buffer, sb.byteOffset, sb.byteLength).setBigUint64(texOffsetPos, BigInt(textureOffset), true);
 
   const texCodec = clip.textureVideo
-    ? (clip.textureVideo.fourcc === "AV01" ? TextureCodec.AV1 : TextureCodec.VP9)
+    ? (clip.textureVideo.fourcc === "AV01" ? TextureCodec.AV1 :
+       clip.textureVideo.fourcc === "HVC1" ? TextureCodec.HEVC :
+       clip.textureVideo.fourcc === "AVC1" ? TextureCodec.AVC :
+       clip.textureVideo.fourcc === "AV02" ? TextureCodec.AV2 :
+       TextureCodec.VP9)
     : TextureCodec.None;
+  const flags = (clip.audio ? HeaderFlags.HasAudio : 0) | (extraGeomTracks.length ? HeaderFlags.HasTiers : 0);
   const header = writeHeader({
     fps: clip.fps, frameCount, durationUs: BigInt(Math.round(frameCount * usPerFrame)),
     superblockOffset, gopIndexOffset, trackDirOffset, firstChunkOffset, textureCodec: texCodec, profile,
-    flags: clip.audio ? HeaderFlags.HasAudio : 0,
+    flags,
   });
 
   const out = new Uint8Array(offset);
@@ -476,7 +551,13 @@ function buildTextureBlock(frames: { data: Uint8Array; isKey: boolean }[]): Uint
 }
 
 function textureFormat(texture?: { png: Uint8Array }, video?: MuxTextureVideo): TextureBlobFormat {
-  if (video) return video.fourcc === "AV01" ? TextureBlobFormat.VideoAV1 : TextureBlobFormat.VideoVP9;
+  if (video) {
+    if (video.fourcc === "AV01") return TextureBlobFormat.VideoAV1;
+    if (video.fourcc === "HVC1") return TextureBlobFormat.VideoHEVC;
+    if (video.fourcc === "AVC1") return TextureBlobFormat.VideoAVC;
+    if (video.fourcc === "AV02") return TextureBlobFormat.VideoAV2;
+    return TextureBlobFormat.VideoVP9;
+  }
   if (texture) return TextureBlobFormat.PNG;
   return TextureBlobFormat.None;
 }
@@ -499,11 +580,12 @@ function writeSuperblock(box: Aabb, bits: number, gopLength: number, shDegree: n
   return { bytes: w.finish(), texOffsetPos };
 }
 
-function writeTrackDir(geomFourcc: string, texture?: { png: Uint8Array }, video?: MuxTextureVideo, audio?: AudioTrackData): Uint8Array {
+function writeTrackDir(geomFourcc: string, texture?: { png: Uint8Array }, video?: MuxTextureVideo, audio?: AudioTrackData, extraGeomTracks: { trackId: number; tier: number }[] = []): Uint8Array {
   const hasTex = !!(texture || video);
-  const w = new ByteWriter(128);
-  w.u16(1 + (hasTex ? 1 : 0) + (audio ? 1 : 0));
+  const w = new ByteWriter(128 + extraGeomTracks.length * 16);
+  w.u16(1 + extraGeomTracks.length + (hasTex ? 1 : 0) + (audio ? 1 : 0));
   w.u16(0).u8(TrackType.Geometry).fourcc(geomFourcc).u8(0).u16(0);
+  for (const gt of extraGeomTracks) w.u16(gt.trackId).u8(TrackType.Geometry).fourcc(geomFourcc).u8(gt.tier & 0xff).u16(0);
   if (hasTex) {
     const fourcc = video ? video.fourcc : FourCC.PNGAtlas;
     w.u16(1).u8(TrackType.TextureColor).fourcc(fourcc).u8(0).u16(0);
@@ -526,7 +608,7 @@ function writeHeader(f: HeaderFields): Uint8Array {
   const dv = new DataView(buf.buffer);
   buf.set(MAGIC_BYTES, H.magic);
   buf[H.versionMajor] = VERSION_MAJOR;
-  buf[H.versionMinor] = VERSION_MINOR;
+  buf[H.versionMinor] = f.profile === GeometryProfile.VoxelVolume ? 3 : VERSION_MINOR;
   dv.setUint16(H.headerFlags, f.flags & 0xffff, true);
   buf[H.geometryProfile] = f.profile;
   buf[H.textureCodec] = f.textureCodec; // None for still-atlas (§7.7) or no texture; VP9/AV1 for video (§7.1)

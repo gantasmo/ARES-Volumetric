@@ -15,6 +15,7 @@ import type { Aabb } from "./quant.js";
 import { invert, multiply } from "./camera.js";
 import { buildOriginTripod, type GridParams } from "./overlay.js";
 import type { DecodedSplat } from "./splat.js";
+import { WebGPUSplatSorter } from "./splat-sort-gpu.js";
 import type { SplatCamera, SplatParams, ReliefDiscard } from "./renderer-gl2.js";
 
 // Origin tripod: world-space colored lines. Reads only viewProj from the shared uniform (first 64
@@ -489,6 +490,10 @@ const SLOTS = 3;
 const roundUp16 = (n: number) => (n + 15) & ~15;
 
 export class WebGPURenderer {
+  readonly backend = "webgpu" as const;
+  readonly gpuSplatSort = true;
+  readonly hasSubgroups: boolean;
+  private deviceLost = false;
   private ctx: GPUCanvasContext;
   private format: GPUTextureFormat;
   private pipeline!: GPURenderPipeline;
@@ -553,21 +558,33 @@ export class WebGPURenderer {
   private splatCount = 0;
   private splatShDegree = 0;
   private splatParams: SplatParams = { scaleMul: 1, opacityMul: 1 };
+  private gpuSorter: WebGPUSplatSorter | null = null;
   // Playback effects (fx.ts): one 128-byte uniform block shared by the mesh and splat pipelines.
   private fxUni: GPUBuffer | null = null;
   private fxData = new Float32Array(32);
+  // Cached bind groups per triple-buffer slot (zero per-frame createBindGroup allocations).
+  private meshBinds: (GPUBindGroup | null)[] = [null, null, null];
+  private meshBindKeys: ({ pipe: GPURenderPipeline; pos: GPUBuffer; uv: GPUBuffer; nrm: GPUBuffer; tex: GPUTextureView; fx: GPUBuffer } | null)[] = [null, null, null];
+  private splatBind: GPUBindGroup | null = null;
+  private splatBindKey: { pipe: GPURenderPipeline; uni: GPUBuffer; pos: GPUBuffer; attr: GPUBuffer; order: GPUBuffer; sh: GPUBuffer; fx: GPUBuffer } | null = null;
 
-  private constructor(public readonly device: GPUDevice, canvas: HTMLCanvasElement | OffscreenCanvas) {
+  private constructor(public readonly device: GPUDevice, canvas: HTMLCanvasElement | OffscreenCanvas, hasSubgroups = false) {
+    this.hasSubgroups = hasSubgroups;
     this.ctx = canvas.getContext("webgpu") as unknown as GPUCanvasContext;
     this.format = navigator.gpu.getPreferredCanvasFormat();
     this.ctx.configure({ device, format: this.format, alphaMode: "opaque" });
+    void device.lost.then((info) => {
+      this.deviceLost = true;
+      if (info.reason !== "destroyed") console.warn("[ares] WebGPU device lost:", info.message);
+    });
     this.uniform = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     this.sampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" });
     this.buildPipeline();
     // 1x1 white placeholder so the first render works even before the atlas loads.
     this.setTextureFromPixels(new Uint8Array([255, 255, 255, 255]), 1, 1);
-    // Default (zero) normals so clips without per-vertex normals still render (shader falls
-    // back to a face normal). Real normals overwrite this via uploadNormals().
+    // Default (zero) UVs and normals so clips without per-vertex UVs or normals still render
+    // cleanly (mirroring WebGL2Renderer's UV-optional path). Real uploads grow & overwrite these.
+    [this.uvBuf, this.uvCap] = this.growStorage(null, 0, 256);
     [this.nrmBuf, this.nrmCap] = this.growStorage(null, 0, 256);
   }
 
@@ -579,8 +596,11 @@ export class WebGPURenderer {
     const onWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent ?? "");
     const adapter = await navigator.gpu.requestAdapter(onWindows ? {} : { powerPreference: "high-performance" });
     if (!adapter) throw new Error("no WebGPU adapter");
-    const device = await adapter.requestDevice();
-    return new WebGPURenderer(device, canvas);
+    const wantSubgroups = adapter.features?.has("subgroups" as GPUFeatureName) ?? false;
+    const requiredFeatures: GPUFeatureName[] = wantSubgroups ? (["subgroups" as GPUFeatureName]) : [];
+    const device = await adapter.requestDevice(requiredFeatures.length ? { requiredFeatures } : undefined);
+    const hasSubgroups = device.features?.has("subgroups" as GPUFeatureName) ?? false;
+    return new WebGPURenderer(device, canvas, hasSubgroups);
   }
 
   private buildPipeline(): void {
@@ -646,7 +666,7 @@ export class WebGPURenderer {
 
   /** Live model transform (column-major mat4), or null for identity. Preview only — the bake applies
    *  the same transform to the geometry itself (encoder --up-axis/--center/...). */
-  setModelMatrix(m: Float32Array | null): void { this.model = m; }
+  setModelMatrix(m: Float32Array | null): void { this.model = m; this.gpuSorter?.invalidate(); }
 
   /** Cell sizes, ground height and fade radius for the infinite grid — the player recomputes these
    *  from the live camera every frame (that is what keeps the grid readable at any zoom). */
@@ -742,6 +762,10 @@ export class WebGPURenderer {
     }
     this.device.queue.writeBuffer(buf, 0, positionsQ.buffer as ArrayBuffer, positionsQ.byteOffset, positionsQ.byteLength);
     this.vertexCount = positionsQ.length >> 2;
+    // Ensure default zero UV & normal storage buffers cover every vertex even for UV/normal-less clips.
+    const attrNeed = this.vertexCount * 4;
+    if (attrNeed > this.uvCap) [this.uvBuf, this.uvCap] = this.growStorage(this.uvBuf, this.uvCap, attrNeed);
+    if (attrNeed > this.nrmCap) [this.nrmBuf, this.nrmCap] = this.growStorage(this.nrmBuf, this.nrmCap, attrNeed);
   }
 
   setTextureFromBitmap(bitmap: ImageBitmap): void {
@@ -772,7 +796,7 @@ export class WebGPURenderer {
   }
 
   render(viewProj: Float32Array, aabb: Aabb, invLevels: number, indexCount: number): void {
-    if (!this.idxBuf || !this.uvBuf || !this.nrmBuf || !this.posBufs[this.slot] || !this.depth || !this.texView) return;
+    if (this.deviceLost || !this.idxBuf || !this.uvBuf || !this.nrmBuf || !this.posBufs[this.slot] || !this.depth || !this.texView) return;
     // The mesh draws through viewProj*model; everything below that reads `viewProj` (grid, tripod)
     // deliberately keeps the world one.
     this.uni.set(this.model ? multiply(viewProj, this.model) : viewProj, 0);
@@ -798,18 +822,25 @@ export class WebGPURenderer {
     const points = this.shadeMode === 4 && this.vertexCount > 0;
     const wire = !points && this.wireframe && this.lineIdxBuf && this.lineIndexCount > 0;
     const activePipeline = points ? (this.pointsPipeline ??= this.buildPointsPipeline()) : wire ? (this.linePipeline ??= this.buildLinePipeline()) : this.pipeline;
-    const bindGroup = this.device.createBindGroup({
-      layout: activePipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: this.uniform } },
-        { binding: 1, resource: { buffer: this.posBufs[this.slot]! } },
-        { binding: 2, resource: { buffer: this.uvBuf } },
-        { binding: 3, resource: this.sampler },
-        { binding: 4, resource: this.texView },
-        { binding: 5, resource: { buffer: this.nrmBuf } },
-        { binding: 6, resource: { buffer: this.fxBuffer() } },
-      ],
-    });
+    const posBuf = this.posBufs[this.slot]!;
+    const fxBuf = this.fxBuffer();
+    const k = this.meshBindKeys[this.slot];
+    if (!this.meshBinds[this.slot] || !k || k.pipe !== activePipeline || k.pos !== posBuf || k.uv !== this.uvBuf || k.nrm !== this.nrmBuf || k.tex !== this.texView || k.fx !== fxBuf) {
+      this.meshBinds[this.slot] = this.device.createBindGroup({
+        layout: activePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: this.uniform } },
+          { binding: 1, resource: { buffer: posBuf } },
+          { binding: 2, resource: { buffer: this.uvBuf } },
+          { binding: 3, resource: this.sampler },
+          { binding: 4, resource: this.texView },
+          { binding: 5, resource: { buffer: this.nrmBuf } },
+          { binding: 6, resource: { buffer: fxBuf } },
+        ],
+      });
+      this.meshBindKeys[this.slot] = { pipe: activePipeline, pos: posBuf, uv: this.uvBuf, nrm: this.nrmBuf, tex: this.texView, fx: fxBuf };
+    }
+    const bindGroup = this.meshBinds[this.slot]!;
 
     const encoder = this.device.createCommandEncoder();
     const pass = encoder.beginRenderPass({
@@ -850,11 +881,9 @@ export class WebGPURenderer {
     if (shBytes) this.device.queue.writeBuffer(this.sshBuf, 0, shBytes.buffer as ArrayBuffer, shBytes.byteOffset, shBytes.byteLength);
     this.splatCount = f.count;
     this.splatShDegree = shBytes ? f.shDegree : 0;
+    this.gpuSorter?.invalidate();
     if (!this.sorderBuf || this.sorderCap < f.count * 4) {
-      // Identity order until the sorter delivers one, so a frame never draws with a stale/short list.
-      const id = new Uint32Array(f.count);
-      for (let i = 0; i < f.count; i++) id[i] = i;
-      this.setSplatOrder(id);
+      [this.sorderBuf, this.sorderCap] = this.growStorage(this.sorderBuf, this.sorderCap, Math.max(16, f.count * 4));
     }
   }
 
@@ -900,7 +929,7 @@ export class WebGPURenderer {
    * being painted over it.
    */
   renderSplats(cam: SplatCamera, aabb: Aabb, invLevels: number, count: number): void {
-    if (!this.depth) return;
+    if (this.deviceLost || !this.depth) return;
     const n = Math.min(count, this.splatCount);
     const modelView = this.model ? multiply(cam.view, this.model) : cam.view;
     const viewProjWorld = multiply(cam.proj, cam.view);
@@ -925,6 +954,12 @@ export class WebGPURenderer {
     this.device.queue.writeBuffer(this.uniform, 0, this.uni);
 
     const encoder = this.device.createCommandEncoder();
+    // Run the GPU compute radix sort directly into sorderBuf before the render pass — zero CPU sort
+    // and zero PCIe order upload. Automatically skips when camera view direction moved < 1.5°.
+    if (n > 0 && this.sposBuf && this.sorderBuf) {
+      this.gpuSorter ??= new WebGPUSplatSorter(this.device, this.hasSubgroups);
+      this.gpuSorter.encodeSort(encoder, this.sposBuf, this.sorderBuf, n, aabb, invLevels, modelView);
+    }
     const pass = encoder.beginRenderPass({
       colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), clearValue: { r: 0.05, g: 0.055, b: 0.07, a: 1 }, loadOp: "clear", storeOp: "store" }],
       depthStencilAttachment: { view: this.depth.createView(), depthClearValue: 1.0, depthLoadOp: "clear", depthStoreOp: "store" },
@@ -932,19 +967,24 @@ export class WebGPURenderer {
     this.drawOverlay(pass, viewProjWorld);
     if (n > 0 && this.sposBuf && this.sattrBuf && this.sshBuf && this.sorderBuf) {
       this.splatPipeline ??= this.buildSplatPipeline();
-      const bind = this.device.createBindGroup({
-        layout: this.splatPipeline.getBindGroupLayout(0),
-        entries: [
-          { binding: 0, resource: { buffer: this.splatUni } },
-          { binding: 1, resource: { buffer: this.sposBuf } },
-          { binding: 2, resource: { buffer: this.sattrBuf } },
-          { binding: 3, resource: { buffer: this.sorderBuf } },
-          { binding: 4, resource: { buffer: this.sshBuf } },
-          { binding: 5, resource: { buffer: this.fxBuffer() } },
-        ],
-      });
+      const fxBuf = this.fxBuffer();
+      const sk = this.splatBindKey;
+      if (!this.splatBind || !sk || sk.pipe !== this.splatPipeline || sk.uni !== this.splatUni || sk.pos !== this.sposBuf || sk.attr !== this.sattrBuf || sk.order !== this.sorderBuf || sk.sh !== this.sshBuf || sk.fx !== fxBuf) {
+        this.splatBind = this.device.createBindGroup({
+          layout: this.splatPipeline.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: { buffer: this.splatUni } },
+            { binding: 1, resource: { buffer: this.sposBuf } },
+            { binding: 2, resource: { buffer: this.sattrBuf } },
+            { binding: 3, resource: { buffer: this.sorderBuf } },
+            { binding: 4, resource: { buffer: this.sshBuf } },
+            { binding: 5, resource: { buffer: fxBuf } },
+          ],
+        });
+        this.splatBindKey = { pipe: this.splatPipeline, uni: this.splatUni, pos: this.sposBuf, attr: this.sattrBuf, order: this.sorderBuf, sh: this.sshBuf, fx: fxBuf };
+      }
       pass.setPipeline(this.splatPipeline);
-      pass.setBindGroup(0, bind);
+      pass.setBindGroup(0, this.splatBind);
       pass.draw(4, n);
     }
     pass.end();
@@ -1009,6 +1049,11 @@ export class WebGPURenderer {
   }
 
   dispose(): void {
+    this.deviceLost = true;
+    this.gpuSorter?.dispose();
+    this.gpuSorter = null;
+    this.meshBinds = [null, null, null]; this.meshBindKeys = [null, null, null];
+    this.splatBind = null; this.splatBindKey = null;
     this.sposBuf?.destroy(); this.sattrBuf?.destroy(); this.sshBuf?.destroy(); this.sorderBuf?.destroy(); this.splatUni?.destroy(); this.fxUni?.destroy();
     this.posBufs.forEach((b) => b?.destroy());
     this.uvBuf?.destroy();

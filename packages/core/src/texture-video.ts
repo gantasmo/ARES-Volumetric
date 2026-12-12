@@ -11,15 +11,24 @@
 export interface CodedTextureFrame { data: Uint8Array; isKey: boolean; frameIndex: number; }
 
 export interface TextureVideoTrack {
-  fourcc: string; // "VP09" | "AV01"
+  fourcc: string; // "VP09" | "AV01" | "HVC1" | "AVC1" | "AV02"
   width: number;
   height: number;
 }
 
 /** Candidate WebCodecs codec strings, escalating level until one is supported. */
-function codecCandidates(fourcc: string): string[] {
+export function codecCandidates(fourcc: string): string[] {
   if (fourcc === "AV01") {
     return ["av01.0.04M.08", "av01.0.05M.08", "av01.0.08M.08", "av01.0.12M.08", "av01.0.13M.08"];
+  }
+  if (fourcc === "AV02") {
+    return ["av02.0.04M.08", "av02.0.08M.08", "av02.0.12M.08"];
+  }
+  if (fourcc === "HVC1") {
+    return ["hvc1.1.6.L93.B0", "hvc1.1.6.L120.B0", "hvc1.1.6.L123.B0", "hvc1.1.6.L150.B0"];
+  }
+  if (fourcc === "AVC1") {
+    return ["avc1.640028", "avc1.64002a", "avc1.640032", "avc1.4d4028"];
   }
   // VP9 profile 0, 8-bit, escalating level
   return ["vp09.00.10.08", "vp09.00.20.08", "vp09.00.21.08", "vp09.00.30.08",
@@ -33,6 +42,7 @@ export class TextureVideo {
   private fedNext = 0;
   private lastIdx = -1;
   private lastError: string | null = null;
+  private disposed = false;
 
   constructor(
     private readonly track: TextureVideoTrack,
@@ -54,29 +64,47 @@ export class TextureVideo {
     return null;
   }
 
-  async configure(): Promise<boolean> {
-    const codec = await TextureVideo.isSupported(this.track);
-    if (!codec) { this.lastError = "no supported WebCodecs config for texture track"; return false; }
-    this.decoder = new VideoDecoder({
+  private openDecoder(config: VideoDecoderConfig): VideoDecoder {
+    const dec = new VideoDecoder({
       output: (frame) => {
+        if (this.disposed) { frame.close(); return; }
         const key = Number(frame.timestamp);
         const prev = this.ready.get(key);
         if (prev) prev.close();
         this.ready.set(key, frame);
-        this.lastError = null;   // a successful emission clears a stale transient error (a fatal
-                                 // decoder moves to state 'closed', which callers check separately)
+        this.lastError = null;
       },
       error: (e) => { this.lastError = e.message; },
     });
+    dec.configure(config);
+    return dec;
+  }
+
+  async configure(): Promise<boolean> {
+    const codec = await TextureVideo.isSupported(this.track);
+    if (!codec) { this.lastError = "no supported WebCodecs config for texture track"; return false; }
     this.config = { codec, codedWidth: this.track.width, codedHeight: this.track.height, optimizeForLatency: true };
-    this.decoder.configure(this.config);
+    this.decoder = this.openDecoder(this.config);
     return true;
   }
 
   private gopStart(idx: number): number { return Math.floor(idx / this.gopLength) * this.gopLength; }
 
   private feedTo(idx: number, lookahead = 4): void {
-    if (!this.decoder) return;
+    if (this.disposed || !this.decoder || !this.config) return;
+    // Recover from a fatal WebCodecs error: errors transition the decoder to "closed", after which
+    // decode() always throws and reset() is invalid. Re-open a fresh instance at the covering GOP.
+    if (this.decoder.state === "closed") {
+      try {
+        this.closeReady();
+        this.decoder = this.openDecoder(this.config);
+        this.fedNext = this.gopStart(idx);
+        this.lastIdx = idx;
+      } catch (e) {
+        this.lastError = (e as Error).message;
+        return;
+      }
+    }
     // Re-seek only on a real discontinuity: playhead moved BACKWARD (loop/seek-back), or
     // jumped far FORWARD past what we've fed. Normal forward playback just feeds ahead —
     // sequential feeding already includes each GOP's keyframe, so continuity is preserved.
@@ -84,7 +112,7 @@ export class TextureVideo {
       // Abandon queued decodes from the old position: a scrub drag re-seeks on every event,
       // and letting hundreds of stale chunks drain would delay the sought frame by seconds.
       // reset() drops the queue; feeding restarts at the covering GOP's keyframe.
-      if (this.decoder.state === "configured" && this.decoder.decodeQueueSize > 0 && this.config) {
+      if (this.decoder.state === "configured" && this.decoder.decodeQueueSize > 0) {
         try { this.decoder.reset(); this.decoder.configure(this.config); } catch (e) { this.lastError = (e as Error).message; }
       }
       this.closeReady();
@@ -93,11 +121,12 @@ export class TextureVideo {
     this.lastIdx = idx;
     const target = Math.min(this.frameCount - 1, idx + lookahead);
     while (this.fedNext <= target) {
+      if (this.decoder.state !== "configured") break;
       const cf = this.frameSource(this.fedNext);
       if (cf) {
         try {
           this.decoder.decode(new EncodedVideoChunk({ type: cf.isKey ? "key" : "delta", timestamp: cf.frameIndex, data: cf.data as BufferSource }));
-        } catch (e) { this.lastError = (e as Error).message; }
+        } catch (e) { this.lastError = (e as Error).message; break; }
       }
       this.fedNext++;
     }
@@ -123,6 +152,7 @@ export class TextureVideo {
   private closeReady(): void { for (const [, f] of this.ready) f.close(); this.ready.clear(); }
 
   dispose(): void {
+    this.disposed = true;
     this.closeReady();
     try { this.decoder?.close(); } catch { /* already closed */ }
     this.decoder = null;

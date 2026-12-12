@@ -55,10 +55,10 @@ import { collectRecolorOps, partitionTrianglesByCentroid, hexOf, parseHexColor, 
 import { collectPaintOps, rasterizePaintWeights, dilatePaintWeights, type PaintPatch } from "./paint.js";
 import { collectSculptOps, applySculptToFrame } from "./sculpt.js";
 import { detectHoleLoopsForRange, appendCaps, findFreeTile, HOLE_TILE, type HoleTileFill } from "./hole-patch.js";
-import { muxClip, muxClipWithStats, type MuxClip } from "./muxer.js";
+import { muxClip, muxClipWithStats, buildLodTiers, type MuxClip } from "./muxer.js";
 import { synthClip, synthSplatClip } from "./synth.js";
 import { proceduralAtlas } from "./png.js";
-import { encodeTextureVideo, detectPattern, ffmpegAvailable, ffmpegPath, type TexCodec, type TextureGop } from "./texture-video.js";
+import { encodeTextureVideo, detectPattern, ffmpegAvailable, ffmpegPath, type TexCodec, type HwAccelMode, type TextureGop } from "./texture-video.js";
 import { openDepthRun, type DepthRunMeta, type DepthRunReader } from "./depth-io.js";
 import { evalTileField, type Intrinsics } from "./depth-metric.js";
 import { outwardSign, bakeBackAtlas } from "./depth-body.js";
@@ -810,6 +810,13 @@ async function encode(a: string[]) {
   if (decimateArg) {
     const ratio = Number(decimateArg);
     if (!(ratio > 0 && ratio < 1)) throw new Error(`--decimate expects a ratio in (0,1), got ${decimateArg}`);
+    // Warn if the input had stable topology without --track: per-frame simplification changes
+    // per-frame connectivity and can turn a temporal sequence intra.
+    if (frames.length > 1 && !has(a, "--track") && !has(a, "--no-temporal")) {
+      const f0 = frames[0]!, f1 = frames[1]!;
+      const same = f0.positions.length === f1.positions.length && f0.indices.length === f1.indices.length && f0.indices.every((v, i) => v === f1.indices[i]);
+      if (same) console.warn("[ares] note: --decimate simplifies each frame independently; stable-topology input may fall back to intra unless --track is enabled");
+    }
     await simplifierReady();
     const td = performance.now();
     let before = 0, after = 0;
@@ -867,10 +874,13 @@ async function encode(a: string[]) {
           console.log(`[ares] image-based repack detection: ${texRepack.size} repack frame(s)` +
             (texRepack.size ? ` — ${[...texRepack].slice(0, 20).join(", ")}${texRepack.size > 20 ? ", …" : ""}` : ""));
         }
-        console.log(`[ares] encoding texture video (${codec} ${size}²) from ${atlasFiles.length} atlas frames — this runs ffmpeg per GOP…`);
+        const hwaccel = (flag(a, "--hwaccel") ?? "none") as HwAccelMode;
+        const jobsFlag = flag(a, "--jobs");
+        const concurrency = jobsFlag ? numFlag(a, "--jobs", 1, { min: 1, max: 32, int: true }) : undefined;
+        console.log(`[ares] encoding texture video (${codec} ${size}²${hwaccel !== "none" ? `, hwaccel=${hwaccel}` : ""}) from ${atlasFiles.length} atlas frames — this runs ffmpeg per GOP…`);
         const tt = performance.now();
         // .finally: the scratch atlas copy can be GBs — reclaim it even when ffmpeg throws.
-        const tv = await encodeTextureVideo({ dir: texDir, pattern: pat.pattern, startNumber: pat.startNumber, frameCount: files.length, gopLength: gop, fps, codec, size, crf, repackFrames: texRepack })
+        const tv = await encodeTextureVideo({ dir: texDir, pattern: pat.pattern, startNumber: pat.startNumber, frameCount: files.length, gopLength: gop, fps, codec, size, crf, repackFrames: texRepack, hwaccel, concurrency })
           .finally(() => cleanupTexDir?.());
         const texBytes = tv.gops.reduce((s, g) => s + g.frames.reduce((ss, f) => ss + f.data.byteLength, 0), 0);
         textureVideo = { fourcc: tv.fourcc, width: tv.width, height: tv.height, gops: tv.gops };
@@ -890,7 +900,15 @@ async function encode(a: string[]) {
     forceIntra: has(a, "--no-temporal"),
   };
   const audio = await audioFromFlags(a, fps, from, frames.length);
-  const clip: MuxClip = { fps, frames, gopLength: gop, textureVideo, temporal, audio: audio ?? undefined, meta: { title: dir, encoder: "ares-cli/0.2.0", source: isObj ? "obj" : "ply" } };
+  const tiersArg = flag(a, "--tiers");
+  let extraTiers;
+  if (tiersArg) {
+    const ratios = tiersArg.split(",").map((s) => Number(s.trim()));
+    if (!ratios.length || ratios.some((r) => !(r > 0 && r <= 1))) throw new Error(`--tiers expects comma-separated ratios in (0,1], e.g. 1,0.5,0.25 (got ${JSON.stringify(tiersArg)})`);
+    extraTiers = await buildLodTiers(frames, ratios);
+    if (extraTiers.length) console.log(`[ares] LOD tiers: 100% + ${extraTiers.map((t) => t.label).join(", ")}`);
+  }
+  const clip: MuxClip = { fps, frames, extraTiers, gopLength: gop, textureVideo, temporal, audio: audio ?? undefined, meta: { title: dir, encoder: "ares-cli/0.2.0", source: isObj ? "obj" : "ply" } };
   const t1 = performance.now();
   const r = await muxClipWithStats(clip);
   await writeFile(out, r.bytes);

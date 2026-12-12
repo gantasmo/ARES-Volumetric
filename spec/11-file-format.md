@@ -29,10 +29,10 @@ marked *reserved* exist for forward compatibility.
 |---:|---:|---|---|---|
 | 0 | 4 | u8[4] | `magic` | `0x41 0x52 0x45 0x53` = "ARES" |
 | 4 | 1 | u8 | `version_major` | `0` for this draft |
-| 5 | 1 | u8 | `version_minor` | `1` |
-| 6 | 2 | u16 | `header_flags` | bit0 live, bit1 has_audio, bit2 crossorigin_hint, … |
-| 8 | 1 | u8 | `geometry_profile` | 0=mesh-IPB, 1=splat-IPB, 2=video-geometry (exp.) |
-| 9 | 1 | u8 | `texture_codec` | 0=none,1=AV1,2=VP9,3=HEVC(opt),4=AVC |
+| 5 | 1 | u8 | `version_minor` | `2` (or `3` for `VoxelVolume` / additive extensions) |
+| 6 | 2 | u16 | `header_flags` | bit0 live, bit1 has_audio, bit2 crossorigin_hint, bit3 has_aux, bit4 has_tiers |
+| 8 | 1 | u8 | `geometry_profile` | 0=mesh-IPB, 1=splat-IPB, 2=video-geometry (exp.), 3=voxel-volume (`VX08`) |
+| 9 | 1 | u8 | `texture_codec` | 0=none, 1=AV1, 2=VP9, 3=HEVC, 4=AVC, 5=AV2 (reserved) |
 | 10 | 1 | u8 | `intra_codec` | 0=meshopt,1=draco,2=raw |
 | 11 | 1 | u8 | `entropy_codec` | 0=range/ANS,1=none |
 | 12 | 4 | f32 | `fps` | nominal frame rate |
@@ -46,33 +46,45 @@ marked *reserved* exist for forward compatibility.
 
 ### 11.3 Superblock (global metadata)
 
-Key–value metadata + global geometry/scene parameters:
+Key–value metadata + global geometry/scene parameters and texture descriptor:
 
 | Field | Type | Notes |
 |---|---|---|
 | `aabb_min[3]`, `aabb_max[3]` | f32 | global bounding box (also per-GOP, §11.6) |
 | `quant_bits_pos` | u8 | e.g. 14 |
-| `quant_bits_uv` | u8 | e.g. 14 |
-| `normal_encoding` | u8 | 0=none/derived,1=octahedral |
-| `sh_degree` | u8 | splat profile only (0–3) |
+| `quant_bits_uv` | u8 | 16 (fixed-point UV stream) |
+| `normal_encoding` | u8 | 0=i8×4 snorm (legacy), 1=octahedral 2×i16 |
+| `sh_degree` | u8 | splat profile only (0–3); 0 for mesh/volume files |
 | `gop_length` | u16 | nominal frames per GOP |
-| `tier_count` | u8 | ABR tiers available |
+| `texture_offset` | u64 | file offset of static atlas blob (0 for video/none) |
+| `texture_length` | u32 | byte length of static atlas blob (0 for video/none) |
+| `texture_format` | u8 | 0=none, 1=PNG, 2=VP9, 3=AV1, 4=HEVC, 5=AVC, 6=AV2 |
+| `reserved2` | u8 | 0 |
+| `texture_width` | u16 | atlas or video texture width (pixels) |
+| `texture_height` | u16 | atlas or video texture height (pixels) |
 | `kv_count` | u16 | user metadata pairs |
-| `kv[]` | (str,str) | title, author, capture rig, color space, license, … |
+| `kv[]` | (str,str) | title, author, capture rig, color space, license, `relief.*`, `world.up`, … |
 
 ### 11.4 GOP index (seek table)
 
-One record per GOP, enabling O(log n) seek and range requests (§9.2):
+Prefixed by a `u32` record count (`gop_count`), followed by one 28-byte record per GOP, enabling O(log n) seek and HTTP byte-range requests (§9.2):
 
 | Field | Type | Notes |
 |---|---|---|
-| `start_pts_us` | u64 | presentation time of the GOP's I-frame |
+| `gop_count` | u32 | number of GOP records that follow |
+| per GOP: `start_pts_us` | u64 | presentation time of the GOP's first frame |
 | `frame_start` | u32 | first frame index in GOP |
 | `frame_count` | u16 | frames in GOP |
-| `byte_offset` | u64 | offset of chunk in file (single-file mode) |
-| `byte_length` | u32 | chunk length (all tiers) or base tier |
-| `tier_offsets[tier_count]` | u32 | per-tier sub-offsets within chunk |
 | `flags` | u16 | bit0 forced_keyframe(topology change), bit1 has_aux |
+| `byte_offset` | u64 | offset of chunk in file |
+| `byte_length` | u32 | total byte length of the chunk |
+
+> **Multi-tier LOD delivery (§9.3):** When `HeaderFlags.HasTiers` (bit 4) is set, the Track directory
+> (§11.5) lists multiple Geometry tracks with distinct `track_id`s and ascending `tier` numbers
+> (`0` = full quality, `1..N` = coarser LODs). Inside each chunk, each block directory entry names
+> its `track_id`, `offset`, and `length`, allowing a range-streaming player to read the chunk header
+> and fetch or decode only the active tier's blocks while preserving backward compatibility with
+> single-tier readers.
 
 ### 11.5 Track directory
 
@@ -82,11 +94,11 @@ Describes each elementary stream so the runtime wires the right decoder:
 |---|---|---|
 | `track_count` | u16 | |
 | per track: `track_id` | u16 | |
-| `track_type` | u8 | 0=geometry,1=texture-color,2=texture-aux,3=audio,4=metadata |
-| `codec_fourcc` | u8[4] | e.g. `AV01`,`VP09`,`MSHO`(meshopt),`OPUS` |
-| `tier` | u8 | which ABR rung (texture) |
+| `track_type` | u8 | 0=geometry, 1=texture-color, 2=texture-aux, 3=audio, 4=metadata |
+| `codec_fourcc` | u8[4] | e.g. `MSHO`, `DRAC`, `SPLT`, `VX08`, `AV01`, `AV02`, `VP09`, `HVC1`, `AVC1`, `PNG0`, `OPUS` |
+| `tier` | u8 | LOD / ABR rung (0 = highest quality; higher values = coarser tiers) |
 | `codec_config_len` | u16 | |
-| `codec_config[]` | u8 | e.g. AV1 sequence header / `VideoDecoder.configure` description |
+| `codec_config[]` | u8 | e.g. OpusHead / `VideoDecoder.configure` description |
 
 ### 11.6 Chunk layout (one GOP)
 
@@ -194,6 +206,27 @@ births append.
 
 Byte deltas turn an unchanged attribute into a run of zeros, which the vertex codec folds to
 almost nothing; on the synthetic rotating clip a 60 fps GOP is > 20 % smaller than intra.
+
+#### 11.6.4 Geometry block — voxel volume profile (`VX08` / `VOL1`)
+
+Used when `geometry_profile` is `3` (`VoxelVolume`), geometry track FourCC is `VX08`, and
+`version_minor >= 3`. Each `GeometryI` block holds a dense RGBA8 RGB-density lattice bounded by the
+chunk's `gop_aabb` (lattice endpoints coincide with AABB endpoints; x varies fastest, then y, then
+z; RGB is display-referred; density is `expm1((A / 255) * log1p(density_max))`):
+
+| Field | Type | Notes |
+|---|---|---|
+| `magic` | u8[4] | `'V','O','L','1'` |
+| `dim_x`, `dim_y`, `dim_z` | u16 × 3 | each in `2..256` |
+| `flags` | u16 | reserved, must be `0` |
+| `density_max` | f32 | finite, `(0, 1e6]` |
+| `raw_byte_count` | u32 | `dim_x * dim_y * dim_z * 4` |
+| `rgba_crc32` | u32 | IEEE CRC-32 over the decoded RGBA8 buffer |
+| `payload_size` | u32 | byte length of the meshopt-coded stream |
+| `payload` | meshopt(u8×4, stride 4) | `MeshoptEncoder.encodeVertexBuffer(rgba, voxelCount, 4)` |
+
+The demuxer MUST validate that the geometry track FourCC matches the header `geometry_profile`
+(`MSHO`/`DRAC` for `MeshIPB`, `SPLT` for `SplatIPB`, `VX08` for `VoxelVolume`).
 
 ### 11.7 Versioning and extensions
 

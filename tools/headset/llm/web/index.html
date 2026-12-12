@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Headset LLM Bench</title>
+<style>
+  :root { --bg: #111418; --fg: #e8eaed; --muted: #9aa0a6; --accent: #8ab4f8; }
+  body { background: var(--bg); color: var(--fg); font: 18px/1.5 system-ui, sans-serif; margin: 0; padding: 24px; }
+  h1 { font-size: 22px; margin: 0 0 12px; }
+  #log { white-space: pre-wrap; color: var(--muted); font-family: ui-monospace, monospace; font-size: 15px; }
+  #out { white-space: pre-wrap; margin: 16px 0; min-height: 4em; }
+  button { font-size: 18px; padding: 10px 18px; background: var(--accent); color: #111; border: 0; border-radius: 6px; }
+</style>
+</head>
+<body>
+<h1>Llama 3.2 1B on WebGPU</h1>
+<button id="go">Run</button>
+<div id="out"></div>
+<div id="log"></div>
+<script type="module">
+// Loads the q4f16 ONNX export through transformers.js on WebGPU, generates one
+// reply, and posts the timings back to the bench server that served this page.
+const params = new URLSearchParams(location.search);
+const MODEL = params.get('model') || 'onnx-community/Llama-3.2-1B-Instruct-ONNX';
+const DTYPE = params.get('dtype') || 'q4f16';
+const MAX_NEW = Number(params.get('n') || 128);
+const logEl = document.getElementById('log');
+const outEl = document.getElementById('out');
+const log = (m) => { logEl.textContent += m + '\n'; post({ log: m }); };
+function post(obj) {
+  fetch('/report', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj) }).catch(() => {});
+}
+
+async function gpuInfo() {
+  if (!navigator.gpu) return { webgpu: false };
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return { webgpu: true, adapter: null };
+  const info = adapter.info || {};
+  return {
+    webgpu: true,
+    vendor: info.vendor, architecture: info.architecture, description: info.description,
+    features: [...adapter.features],
+    maxBufferSize: adapter.limits.maxBufferSize,
+    maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+  };
+}
+
+async function run() {
+  const gpu = await gpuInfo();
+  log('gpu ' + JSON.stringify(gpu));
+  if (!gpu.webgpu || gpu.adapter === null) { post({ done: true, error: 'no WebGPU adapter', gpu }); return; }
+  const tf = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2');
+  tf.env.allowLocalModels = true;
+  tf.env.localModelPath = '/models/';
+  tf.env.allowRemoteModels = params.get('remote') === '1';
+  const t0 = performance.now();
+  const gen = await tf.pipeline('text-generation', MODEL, {
+    device: 'webgpu', dtype: DTYPE,
+    progress_callback: (p) => { if (p.status === 'done') log('loaded ' + p.file); },
+  });
+  const t1 = performance.now();
+  log(`load ${((t1 - t0) / 1000).toFixed(2)} s`);
+  const messages = [
+    { role: 'system', content: 'You are a concise assistant running on a VR headset.' },
+    { role: 'user', content: params.get('q') || 'Explain in three sentences how a headset can scan a room into a 3D model.' },
+  ];
+  let first = 0, count = 0;
+  const streamer = new tf.TextStreamer(gen.tokenizer, {
+    skip_prompt: true,
+    callback_function: (text) => { outEl.textContent += text; },
+    token_callback_function: () => { if (!count) first = performance.now(); count++; },
+  });
+  const t2 = performance.now();
+  await gen(messages, { max_new_tokens: MAX_NEW, do_sample: false, streamer });
+  const t3 = performance.now();
+  const result = {
+    done: true, model: MODEL, dtype: DTYPE, gpu, userAgent: navigator.userAgent,
+    load_s: (t1 - t0) / 1000, ttft_s: (first - t2) / 1000, new_tokens: count,
+    decode_tok_s: count > 1 ? (count - 1) / ((t3 - first) / 1000) : 0,
+    text: outEl.textContent,
+  };
+  log(JSON.stringify(result));
+  post(result);
+}
+document.getElementById('go').onclick = () => run().catch((e) => { log('error ' + e); post({ done: true, error: String(e.stack || e) }); });
+if (params.get('auto') === '1') document.getElementById('go').click();
+</script>
+</body>
+</html>

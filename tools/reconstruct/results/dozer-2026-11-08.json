@@ -1,0 +1,915 @@
+{
+  "schema": "ares-image-comparison-v1",
+  "captureHash": "6099f4069e54f8336b261a797da4fbc827359ccfbff55b49c7197fda2552763b",
+  "aresSha256": "d611a4f496049e2e3e0f93ce4244e6384746007fea247137fbc251c3f5265c16",
+  "metricDomain": "All valid rectified target pixels; black ARES background retained",
+  "ssim": "11x11 Gaussian, sigma 1.5, population covariance; fully valid windows",
+  "aresSurfaceDomain": "Same ARES geometry coverage mask for every method",
+  "source": {
+    "kind": "calibrated-capture",
+    "manifestSha256": "c1d708bdb6a5299bc4d4cda0ee0bd4025d3e9fec5b6bc70afbe515e1d3c0d49d",
+    "provenance": {
+      "kind": "calibrated-capture",
+      "manifestSha256": "5bbc723c680192c494699692d99d54ee0be07b808a837106c935702dc103e504",
+      "provenance": {
+        "format": "nerfstudio-transforms",
+        "calibrationSha256": "afdf0cfabc1ecb2fcea44c8e460d9f500981ee5c63137c26cff5f4f3f2eb19ac",
+        "dataset": {
+          "repository": "nerfstudioteam/datasets",
+          "revision": "461701c17e83c3f4d2481db32315aa7df703d2f8",
+          "originalRegisteredViews": 359,
+          "availableImages": 100
+        },
+        "pixelConvention": "Principal points converted from image-corner to integer-centre coordinates",
+        "registeredViews": 100,
+        "selectedViews": 32,
+        "splitPolicy": "Every 8th selected image is reserved for surface evaluation",
+        "calibrationScope": "Supplied poses may have been estimated jointly using all source images"
+      }
+    }
+  },
+  "training": {
+    "method": "gsplat-default-strategy-frustum-init",
+    "gsplat": "1.5.3+pt24cu124",
+    "torch": "2.4.1+cu124",
+    "cuda": "12.4",
+    "gpu": "NVIDIA GeForce RTX 2080 Ti",
+    "seed": 42,
+    "steps": 7000,
+    "initialSplats": 16000,
+    "depthInterval": [
+      2,
+      12
+    ],
+    "trainingViews": [
+      "0",
+      "3",
+      "6",
+      "9",
+      "12",
+      "15",
+      "18",
+      "25",
+      "28",
+      "31",
+      "34",
+      "37",
+      "40",
+      "43",
+      "50",
+      "53",
+      "56",
+      "59",
+      "62",
+      "65",
+      "68",
+      "75",
+      "78",
+      "81",
+      "84",
+      "87",
+      "90",
+      "93"
+    ],
+    "sceneScale": 5.564788384775892,
+    "learningRates": {
+      "means": 0.0008903661415641429,
+      "quats": 0.001,
+      "scales": 0.005,
+      "opacities": 0.05,
+      "sh0": 0.0025,
+      "shN": 0.000125
+    },
+    "strategy": {
+      "prune_opa": 0.005,
+      "grow_grad2d": 0.0002,
+      "grow_scale3d": 0.01,
+      "grow_scale2d": 0.05,
+      "prune_scale3d": 0.1,
+      "prune_scale2d": 0.15,
+      "refine_scale2d_stop_iter": 0,
+      "refine_start_iter": 500,
+      "refine_stop_iter": 5250,
+      "reset_every": 3000,
+      "refine_every": 100,
+      "pause_refine_after_reset": 0,
+      "absgrad": false,
+      "revised_opacity": false,
+      "verbose": false,
+      "key_for_gradient": "means2d"
+    },
+    "ssimWeight": 0.2,
+    "initialization": "Training-pixel rays with log-uniform depth; sampled RGB initializes SH DC",
+    "checkpoints": [
+      {
+        "step": 1000,
+        "splats": 79686,
+        "elapsedSeconds": 17.548677700018743,
+        "model": "step-1000/model.json"
+      },
+      {
+        "step": 3000,
+        "splats": 177748,
+        "elapsedSeconds": 53.07070010001189,
+        "model": "step-3000/model.json"
+      },
+      {
+        "step": 7000,
+        "splats": 192861,
+        "elapsedSeconds": 130.8703665000212,
+        "model": "step-7000/model.json"
+      }
+    ],
+    "trainingSeconds": 131.04155080000055,
+    "peakTrainingAllocatedBytes": 330169856
+  },
+  "methods": [
+    {
+      "name": "ARES surface",
+      "bytes": 513440,
+      "count": 1286,
+      "primitive": "triangle",
+      "cpuRenderMs": [
+        9.458299999999781,
+        10.604299999999967,
+        6.970499999999447,
+        5.316399999999703
+      ],
+      "pooledPsnrDb": 2.944184521316317,
+      "meanSsim": 0.005226938345003873,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 4.788896937553073,
+          "ssim": 0.002495263935998082,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 10.923157146015539
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 2.667569653623652,
+          "ssim": 0.011578388512134552,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 17.344101713960058
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 2.1583481110688485,
+          "ssim": 0.0017185774631798267,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 13.698086918309107
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 2.6020772996271924,
+          "ssim": 0.0051155234687030315,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.38978154554511
+        }
+      ],
+      "relativeRenders": "ares"
+    },
+    {
+      "name": "gsplat 1000 / PLY",
+      "format": "ply",
+      "step": 1000,
+      "bytes": 5419097,
+      "sha256": "0a610ce17223c99e4b859cea13d6d5b52e64e538ae4766a9755f3519301970ad",
+      "count": 79686,
+      "primitive": "Gaussian",
+      "shDegree": 0,
+      "decodeMs": 103.09590000001481,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 3.162416100502014,
+        "renderP95Ms": 4.770736002922057,
+        "renderSamples": 40,
+        "parameterBytes": 4462416
+      },
+      "pooledPsnrDb": 15.394821558226116,
+      "meanSsim": 0.38548465073108673,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.505777197455163,
+          "ssim": 0.35333383083343506,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 12.921640062130608,
+          "alphaAboveHalfFraction": 0.9795735677083334
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 17.966273284228333,
+          "ssim": 0.4466628432273865,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 19.135158519262923,
+          "alphaAboveHalfFraction": 0.9982503255208334
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.685142084356213,
+          "ssim": 0.3692619800567627,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 13.964424084093334,
+          "alphaAboveHalfFraction": 0.975341796875
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 16.79502927764489,
+          "ssim": 0.3726799488067627,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.289892212611385,
+          "alphaAboveHalfFraction": 0.9706624348958334
+        }
+      ],
+      "relativeRenders": "step-1000/ply-renders"
+    },
+    {
+      "name": "gsplat 1000 / SPZ",
+      "format": "spz",
+      "step": 1000,
+      "bytes": 1337789,
+      "sha256": "e408f637628ad9e1e56f3a9cdfe8986eb5ec8f7414d8169e9622f9b47b19dda2",
+      "count": 79686,
+      "primitive": "Gaussian",
+      "shDegree": 0,
+      "decodeMs": 54.846099999995204,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 3.7433120012283325,
+        "renderP95Ms": 5.135695886611939,
+        "renderSamples": 40,
+        "parameterBytes": 4462416
+      },
+      "pooledPsnrDb": 15.391302897943149,
+      "meanSsim": 0.38527359813451767,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.499886026019627,
+          "ssim": 0.35339704155921936,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 12.904481738784131,
+          "alphaAboveHalfFraction": 0.9796142578125
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 17.965732652677797,
+          "ssim": 0.44632548093795776,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 19.13559540057947,
+          "alphaAboveHalfFraction": 0.9982503255208334
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.685139073680364,
+          "ssim": 0.3689870834350586,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 13.959474956784314,
+          "alphaAboveHalfFraction": 0.9753011067708334
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 16.78858709240933,
+          "ssim": 0.37238478660583496,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.29046714382984,
+          "alphaAboveHalfFraction": 0.9706624348958334
+        }
+      ],
+      "relativeRenders": "step-1000/spz-renders"
+    },
+    {
+      "name": "gsplat 1000 / SPLAT",
+      "format": "splat",
+      "step": 1000,
+      "bytes": 2549952,
+      "sha256": "72cf0e83f8f5061dbf4d416c8909f3146ca3bd932a4815a259c0c70c684e9902",
+      "count": 79686,
+      "primitive": "Gaussian",
+      "shDegree": 0,
+      "decodeMs": 24.371299999998882,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 5.821439981460571,
+        "renderP95Ms": 10.808418846130369,
+        "renderSamples": 40,
+        "parameterBytes": 4462416
+      },
+      "pooledPsnrDb": 15.405034447508479,
+      "meanSsim": 0.38765237480401993,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.577682308983501,
+          "ssim": 0.3538416922092438,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 13.076782149454216,
+          "alphaAboveHalfFraction": 0.9796549479166666
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 17.916868498593782,
+          "ssim": 0.4480448365211487,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 19.14743745300646,
+          "alphaAboveHalfFraction": 0.9982503255208334
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.586365145506868,
+          "ssim": 0.37514781951904297,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 13.974628414619762,
+          "alphaAboveHalfFraction": 0.9753824869791666
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 16.900892654323503,
+          "ssim": 0.3735751509666443,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.563793402961135,
+          "alphaAboveHalfFraction": 0.9706217447916666
+        }
+      ],
+      "relativeRenders": "step-1000/splat-renders"
+    },
+    {
+      "name": "gsplat 3000 / PLY",
+      "format": "ply",
+      "step": 3000,
+      "bytes": 29151712,
+      "sha256": "ad1dde72e9d6661c9cf5959e7a1c2d0a138f1bd8f450abc9437a0ca64ca9bc74",
+      "count": 177748,
+      "primitive": "Gaussian",
+      "shDegree": 2,
+      "decodeMs": 409.05930000002263,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 4.764240026473999,
+        "renderP95Ms": 5.384838604927062,
+        "renderSamples": 40,
+        "parameterBytes": 27017696
+      },
+      "pooledPsnrDb": 15.388769918928514,
+      "meanSsim": 0.40381044149398804,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.204841412505509,
+          "ssim": 0.3680388629436493,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 13.352972049859925,
+          "alphaAboveHalfFraction": 0.9922281901041666
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 18.209207980182544,
+          "ssim": 0.48678356409072876,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 20.388224654950026,
+          "alphaAboveHalfFraction": 0.99951171875
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.781808789021142,
+          "ssim": 0.37742945551872253,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 14.128737063020356,
+          "alphaAboveHalfFraction": 0.9840901692708334
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 17.100854852059953,
+          "ssim": 0.38298988342285156,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.76026109412379,
+          "alphaAboveHalfFraction": 0.9803466796875
+        }
+      ],
+      "relativeRenders": "step-3000/ply-renders"
+    },
+    {
+      "name": "gsplat 3000 / SPZ",
+      "format": "spz",
+      "step": 3000,
+      "bytes": 4999904,
+      "sha256": "14a15bdc7e6fc52e723b9dd35318ef63b63d44256affcf890c7815ecceb1d5fb",
+      "count": 177748,
+      "primitive": "Gaussian",
+      "shDegree": 2,
+      "decodeMs": 82.27430000001914,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 5.237360000610352,
+        "renderP95Ms": 7.186140751838684,
+        "renderSamples": 40,
+        "parameterBytes": 27017696
+      },
+      "pooledPsnrDb": 15.390785445580208,
+      "meanSsim": 0.4038202837109566,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.207668414157531,
+          "ssim": 0.36808547377586365,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 13.351557515171423,
+          "alphaAboveHalfFraction": 0.9922688802083334
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 18.21165439377758,
+          "ssim": 0.486528217792511,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 20.387880014144805,
+          "alphaAboveHalfFraction": 0.99951171875
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.782448988454346,
+          "ssim": 0.37740200757980347,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 14.125087601421155,
+          "alphaAboveHalfFraction": 0.9842122395833334
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 17.102892919615723,
+          "ssim": 0.3832654356956482,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.76743970426958,
+          "alphaAboveHalfFraction": 0.9803059895833334
+        }
+      ],
+      "relativeRenders": "step-3000/spz-renders"
+    },
+    {
+      "name": "gsplat 3000 / SPLAT",
+      "format": "splat",
+      "step": 3000,
+      "bytes": 5687936,
+      "sha256": "b34e6ced152dcb73f2f6dc2e70e7ec24fa1686db4405ad125265b193ffb706d1",
+      "count": 177748,
+      "primitive": "Gaussian",
+      "shDegree": 0,
+      "decodeMs": 31.6418999999878,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 4.7080159187316895,
+        "renderP95Ms": 5.446825766563415,
+        "renderSamples": 40,
+        "parameterBytes": 9953888
+      },
+      "pooledPsnrDb": 15.364181040391454,
+      "meanSsim": 0.40743639320135117,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.266562549425885,
+          "ssim": 0.3710702061653137,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 13.647647777216223,
+          "alphaAboveHalfFraction": 0.9922688802083334
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 18.064792876619002,
+          "ssim": 0.48541608452796936,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 20.251775885320107,
+          "alphaAboveHalfFraction": 0.99951171875
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.620390181902621,
+          "ssim": 0.3879084885120392,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 14.269426725053208,
+          "alphaAboveHalfFraction": 0.984130859375
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 17.199655934594965,
+          "ssim": 0.3853507936000824,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.960035447290114,
+          "alphaAboveHalfFraction": 0.980224609375
+        }
+      ],
+      "relativeRenders": "step-3000/splat-renders"
+    },
+    {
+      "name": "gsplat 7000 / PLY",
+      "format": "ply",
+      "step": 7000,
+      "bytes": 47831093,
+      "sha256": "838f97d75ada6fa39cf5bdf5e6937db299e76d876b9a5e2bfb3843c2e8443323",
+      "count": 192861,
+      "primitive": "Gaussian",
+      "shDegree": 3,
+      "decodeMs": 464.72279999998864,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 5.120159864425659,
+        "renderP95Ms": 6.414667010307311,
+        "renderSamples": 40,
+        "parameterBytes": 45515196
+      },
+      "pooledPsnrDb": 15.376713733475073,
+      "meanSsim": 0.3981648311018944,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.01864550613371,
+          "ssim": 0.3626984655857086,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 13.24896581675181,
+          "alphaAboveHalfFraction": 0.9945475260416666
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 18.219104408596127,
+          "ssim": 0.48168236017227173,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 20.008205339643517,
+          "alphaAboveHalfFraction": 0.9994303385416666
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.986323401127699,
+          "ssim": 0.3735935091972351,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 14.68926226572136,
+          "alphaAboveHalfFraction": 0.990234375
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 17.147631193734323,
+          "ssim": 0.37468498945236206,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.954373547032855,
+          "alphaAboveHalfFraction": 0.9822184244791666
+        }
+      ],
+      "relativeRenders": "step-7000/ply-renders"
+    },
+    {
+      "name": "gsplat 7000 / SPZ",
+      "format": "spz",
+      "step": 7000,
+      "bytes": 7781262,
+      "sha256": "912191ee34295b77824773f36fa4a4872a681ea5a371a0e3d4eefb62f166ada1",
+      "count": 192861,
+      "primitive": "Gaussian",
+      "shDegree": 3,
+      "decodeMs": 143.1180999999924,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 4.763456106185913,
+        "renderP95Ms": 5.520563054084777,
+        "renderSamples": 40,
+        "parameterBytes": 45515196
+      },
+      "pooledPsnrDb": 15.377656384442188,
+      "meanSsim": 0.39793287962675095,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.020494911812403,
+          "ssim": 0.36289113759994507,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 13.254325903394752,
+          "alphaAboveHalfFraction": 0.9944661458333334
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 18.21715333778027,
+          "ssim": 0.4808644950389862,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 20.014189759263452,
+          "alphaAboveHalfFraction": 0.9993896484375
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.987442128930823,
+          "ssim": 0.3733281195163727,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 14.689901160945638,
+          "alphaAboveHalfFraction": 0.9900716145833334
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 17.14819996214421,
+          "ssim": 0.37464776635169983,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 17.955929727195446,
+          "alphaAboveHalfFraction": 0.9822184244791666
+        }
+      ],
+      "relativeRenders": "step-7000/spz-renders"
+    },
+    {
+      "name": "gsplat 7000 / SPLAT",
+      "format": "splat",
+      "step": 7000,
+      "bytes": 6171552,
+      "sha256": "308e612c5fe26e0d4c890e240e02f7ae642e779fdfa578f892f2026cd550d640",
+      "count": 192861,
+      "primitive": "Gaussian",
+      "shDegree": 0,
+      "decodeMs": 37.24510000000009,
+      "runtime": {
+        "views": [
+          {
+            "id": "21",
+            "image": "view-0.png",
+            "alpha": "alpha-0.f32"
+          },
+          {
+            "id": "46",
+            "image": "view-1.png",
+            "alpha": "alpha-1.f32"
+          },
+          {
+            "id": "71",
+            "image": "view-2.png",
+            "alpha": "alpha-2.f32"
+          },
+          {
+            "id": "96",
+            "image": "view-3.png",
+            "alpha": "alpha-3.f32"
+          }
+        ],
+        "renderer": "gsplat CUDA classic",
+        "gpu": "NVIDIA GeForce RTX 2080 Ti",
+        "renderMedianMs": 4.806735992431641,
+        "renderP95Ms": 5.764556884765625,
+        "renderSamples": 40,
+        "parameterBytes": 10800216
+      },
+      "pooledPsnrDb": 15.321167476275697,
+      "meanSsim": 0.4019542932510376,
+      "views": [
+        {
+          "id": "21",
+          "validPixels": 24576,
+          "psnrDb": 13.0743388780439,
+          "ssim": 0.36470937728881836,
+          "aresSurfacePixels": 1492,
+          "aresSurfacePsnrDb": 13.560137516593777,
+          "alphaAboveHalfFraction": 0.9945068359375
+        },
+        {
+          "id": "46",
+          "validPixels": 24576,
+          "psnrDb": 18.06422087257469,
+          "ssim": 0.48167526721954346,
+          "aresSurfacePixels": 3892,
+          "aresSurfacePsnrDb": 19.827014000734863,
+          "alphaAboveHalfFraction": 0.9993896484375
+        },
+        {
+          "id": "71",
+          "validPixels": 24576,
+          "psnrDb": 14.706939616609358,
+          "ssim": 0.3819352388381958,
+          "aresSurfacePixels": 1346,
+          "aresSurfacePsnrDb": 14.724538390309071,
+          "alphaAboveHalfFraction": 0.9901936848958334
+        },
+        {
+          "id": "96",
+          "validPixels": 24576,
+          "psnrDb": 17.267749917252672,
+          "ssim": 0.3794972896575928,
+          "aresSurfacePixels": 2606,
+          "aresSurfacePsnrDb": 18.137413044687232,
+          "alphaAboveHalfFraction": 0.9822184244791666
+        }
+      ],
+      "relativeRenders": "step-7000/splat-renders"
+    }
+  ]
+}

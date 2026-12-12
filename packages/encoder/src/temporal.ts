@@ -23,11 +23,10 @@ export interface TemporalOptions {
   smoothTemporal: number;
   /** Taubin spatial-smoothing iterations per frame (0 = off) */
   smoothSpatial: number;
-  /** Force every GOP to the independent-intra path even when topology is stable. The multi-run
-   *  coherent bake produces MANY stable-topology GOPs with DIFFERENT topologies between them; the
-   *  temporal (I+P) container path shredded geometry there (single-GOP coherent-A was fine, the
-   *  10-GOP full clip was not). All-intra is the proven-safe path (daniel-s0 encodes this way). */
+  /** Force every GOP to the independent-intra path even when topology is stable. */
   forceIntra?: boolean;
+  /** Maximum acceptable 99th-percentile tracking residual (fraction of bbox diagonal) before falling back to intra (default 0.15; 0 disables). */
+  maxTrackError?: number;
 }
 
 export interface TemporalGop {
@@ -270,9 +269,9 @@ function smoothTemporal(framePositions: Float32Array[], halfWindow: number): voi
 
 function sameTopology(a: EncodeMeshFrame, b: EncodeMeshFrame): boolean {
   if (a.positions.length !== b.positions.length || a.indices.length !== b.indices.length) return false;
-  // spot-check indices (identical-source clips share the exact index buffer)
-  const stride = Math.max(1, (a.indices.length / 64) | 0);
-  for (let i = 0; i < a.indices.length; i += stride) if (a.indices[i] !== b.indices[i]) return false;
+  // Exact full-buffer comparison so a localized connectivity change is never missed.
+  const ia = a.indices, ib = b.indices;
+  for (let i = 0; i < ia.length; i++) if (ia[i] !== ib[i]) return false;
   return true;
 }
 
@@ -344,19 +343,36 @@ export function buildTemporalGops(frames: EncodeMeshFrame[], opts: TemporalOptio
       frameUvs = ref.uvs ? [ref.uvs.slice()] : undefined;
       let prev = ref.positions;
       let errAcc = 0, errN = 0;
+      const residuals: number[] = [];
       for (let f = 1; f < member.length; f++) {
         const grid = new TriangleGrid(member[f]!.positions, member[f]!.indices, nUv ? member[f]!.uvs : undefined, cell);
         const tracked = new Float32Array(prev.length);
         const uv = frameUvs ? new Float32Array((prev.length / 3) * 2) : undefined;
         for (let k = 0, ku = 0; k < prev.length; k += 3, ku += 2) {
           const d2 = grid.nearestInto(prev[k]!, prev[k + 1]!, prev[k + 2]!, tracked, k, uv, ku);
-          errAcc += Math.sqrt(d2); errN++;
+          const d = Math.sqrt(d2);
+          errAcc += d; errN++;
+          residuals.push(d);
         }
         framePositions.push(tracked);
         if (frameUvs && uv) frameUvs.push(uv);
         prev = tracked;
       }
       trackError = errN ? (errAcc / errN) / diag : 0;
+      const maxErrFrac = opts.maxTrackError ?? 0.15;
+      if (maxErrFrac > 0 && residuals.length) {
+        residuals.sort((a, b) => a - b);
+        const p99 = residuals[Math.min(residuals.length - 1, Math.floor(residuals.length * 0.99))]! / diag;
+        if (p99 > maxErrFrac) {
+          // Tracking diverged locally: fall back cleanly to intra frames for this GOP.
+          let m = member;
+          if (opts.smoothSpatial > 0) {
+            m = member.map((fr) => { const p = fr.positions.slice(); taubinWelded(p, fr.indices, opts.smoothSpatial); return { ...fr, positions: p }; });
+          }
+          out.push({ gopBox, frameStart: start, temporal: false, frames: m, trackError });
+          continue;
+        }
+      }
     }
 
     if (opts.smoothSpatial > 0) {

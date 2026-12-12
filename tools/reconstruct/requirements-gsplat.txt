@@ -1,0 +1,9 @@
+# Install torch==2.4.1+cu124 from the PyTorch CUDA 12.4 index first.
+gsplat @ https://github.com/nerfstudio-project/gsplat/releases/download/v1.5.3/gsplat-1.5.3%2Bpt24cu124-cp310-cp310-win_amd64.whl
+numpy==1.26.4
+pillow==11.3.0
+ninja==1.13.0
+rich==14.1.0
+jaxtyping==0.3.2
+packaging==25.0
+setuptools==80.9.0

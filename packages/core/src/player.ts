@@ -8,6 +8,8 @@
  * atlas. Geometry decodes on the main thread, or on a worker with useWorker (§10.7).
  */
 import { Demuxer, type AresFile } from "./demuxer.js";
+import { AresStreamSource, type CachedChunk } from "./stream.js";
+import type { Track } from "./container.js";
 import { decodeGeometryBlock, decodePFrameBlock, decodeSplatBlock, decodeSplatPBlock, meshoptReady } from "./geometry.js";
 import { BlockType, GeometryProfile } from "./format.js";
 import { dequantScale, type Aabb } from "./quant.js";
@@ -19,6 +21,7 @@ import { rasterizeIds, type IdBuffer } from "./raster.js";
 import { orbitViewProj, orbitMatrices, orbitViewHeight, multiply, ORBIT_FOV_DEG, type OrbitState } from "./camera.js";
 import { SplatSorter } from "./splat-sort.js";
 import type { DecodedSplat } from "./splat.js";
+import { decodeVolumeBlock } from './volume.js';
 import { FX_DEFAULTS, packFx, mergeFx, evalFxTrack, type FxParams, type FxTrack } from "./fx.js";
 import { invert as invertMat } from "./camera.js";
 import { gridLod, type GridLod } from "./overlay.js";
@@ -42,6 +45,14 @@ export interface AresPlayerOptions {
   muted?: boolean;
   /** Force the WebGL2 fallback renderer even when WebGPU is available (testing, spec §10.4). */
   forceGL2?: boolean;
+  /** Progressive HTTP Range streaming: "auto" (default for URLs), true, or false (single full fetch). */
+  streaming?: boolean | "auto";
+  /** Maximum resident chunk bytes in the streaming LRU cache (default 64 MiB; spec N3). */
+  maxCacheBytes?: number;
+  /** Number of upcoming GOP chunks to prefetch ahead of the playhead (default 2). */
+  prefetchChunks?: number;
+  /** Initial LOD tier: "auto" (ABR) or a specific tier index (0 = full quality). */
+  initialTier?: "auto" | number;
   onFrame?: (ptsSec: number, frameIndex: number) => void;
   onStats?: (stats: PlayerStats) => void;
   /** Fired once when a "once"-mode clip reaches its final frame and auto-pauses (demo flips Play). */
@@ -86,6 +97,8 @@ export function clockUsToFrame(clockUs: number, fps: number): number {
 
 export class AresPlayer {
   private raf = 0;
+  private disposed = false;
+  private pointerAbort: AbortController | null = null;
   private playing = false;
   private lastNow = 0;
   private clockUs = 0;
@@ -124,6 +137,15 @@ export class AresPlayer {
 
   // Gaussian splat profile (spec §6.8): the file's geometry_profile selects this path at create().
   private readonly splat: boolean;
+  private readonly volume: boolean;
+  private readonly fps: number;
+  private readonly usPerFrame: number;
+  private readonly prefetchChunks: number;
+  private readonly geomTracks: Track[];
+  private tierMode: "auto" | number = "auto";
+  private activeTierIdx = 0;
+  private lastGopIdx = -1;
+  private readonly indexedGops = new Set<number>();
   private curSplat: DecodedSplat | null = null;
   private sorter = new SplatSorter();
 
@@ -141,9 +163,11 @@ export class AresPlayer {
 
   private constructor(
     private readonly opts: AresPlayerOptions,
+    private readonly source: AresStreamSource,
     private readonly file: AresFile,
     private readonly renderer: AresRenderer,
-    private readonly frames: FrameRef[],
+    private readonly frames: (FrameRef | null)[],
+    private readonly texFrames: Map<number, CodedTextureFrame> | null,
     private readonly fileBytes: number,
     private readonly textureVideo: TextureVideo | null,
     private readonly textureLabel: string,
@@ -151,6 +175,18 @@ export class AresPlayer {
   ) {
     this.invLevels = dequantScale(file.superblock.quantBitsPos);
     this.splat = file.header.geometryProfile === GeometryProfile.SplatIPB;
+    this.volume = file.header.geometryProfile === GeometryProfile.VoxelVolume;
+    this.fps = file.header.fps > 0 && Number.isFinite(file.header.fps) ? file.header.fps : 30;
+    this.usPerFrame = 1e6 / this.fps;
+    this.prefetchChunks = Math.max(0, opts.prefetchChunks ?? 2);
+    this.geomTracks = Demuxer.geometryTracks(file);
+    if (typeof opts.initialTier === "number" && this.geomTracks.length) {
+      this.tierMode = opts.initialTier;
+      this.activeTierIdx = Math.max(0, Math.min(this.geomTracks.length - 1, opts.initialTier));
+    } else {
+      this.tierMode = opts.initialTier ?? "auto";
+      this.activeTierIdx = 0;
+    }
     this.autoOrbit = opts.autoOrbit !== false;
     this.frameToAabb(file.superblock.aabb);
     this.frameRelief();
@@ -556,48 +592,48 @@ export class AresPlayer {
 
   static async create(opts: AresPlayerOptions): Promise<AresPlayer> {
     const t0 = performance.now();
-    const bytes = typeof opts.src === "string"
-      ? new Uint8Array(await (await fetch(opts.src)).arrayBuffer())
-      : opts.src;
-    const file = Demuxer.parse(bytes);
+    const source = await AresStreamSource.open(opts.src, {
+      streaming: opts.streaming,
+      maxCacheBytes: opts.maxCacheBytes,
+    });
+    const file = source.file;
     await meshoptReady();
 
-    // Flatten every geometry frame to a byte-range ref (no decode yet); collect coded texture frames.
-    const usPerFrame = 1e6 / file.header.fps;
-    const frames: FrameRef[] = [];
+    // Total frame count validated from the GOP index (protects against untrusted header frame_count).
+    let totalFrames = 0;
+    for (const gop of file.gopIndex) totalFrames = Math.max(totalFrames, gop.frameStart + gop.frameCount);
+    const frames: (FrameRef | null)[] = new Array(totalFrames).fill(null);
     const vinfo = Demuxer.textureVideo(file);
-    const texFrames: (CodedTextureFrame | null)[] = new Array(file.header.frameCount).fill(null);
+    const texFrames = vinfo ? new Map<number, CodedTextureFrame>() : null;
     const atrack = Demuxer.audioTrack(file);
-    const audioPackets: AudioPacketRef[] = [];
-    for (const gop of file.gopIndex) {
-      const chunk = Demuxer.chunkAt(file, gop);
-      if (atrack) for (const p of Demuxer.audioPackets(file, chunk)) audioPackets.push(p);
-      const blocks = Demuxer.geometryBlocks(file, chunk);
-      let keyframeIndex = gop.frameStart;
-      blocks.forEach((b, i) => {
-        const gi = gop.frameStart + i;
-        if (b.type === BlockType.GeometryI) keyframeIndex = gi; // I-frame is its own keyframe; P-frames inherit
-        frames.push({ block: b.data, type: b.type, keyframeIndex, gopBox: chunk.gopAabb, ptsUs: gi * usPerFrame });
-      });
-      if (vinfo) for (const tf of Demuxer.textureFrames(file, chunk)) texFrames[tf.frameIndex] = { data: tf.data, isKey: tf.isKey, frameIndex: tf.frameIndex };
-    }
 
-    // WebGPU when available; WebGL2 fallback when it isn't (spec §10.4). forceGL2 is for testing.
-    const renderer: AresRenderer = (opts.forceGL2 || !navigator.gpu)
-      ? await WebGL2Renderer.create(opts.canvas)
-      : await WebGPURenderer.create(opts.canvas);
+    // Ensure Chunk 0 is resident before presenting frame 0 (fast TTFF when streaming).
+    if (file.gopIndex.length > 0) await source.loadChunk(0);
+
+    // WebGPU when available; automatic WebGL2 fallback when absent, forced, Volume profile, or device/adapter init fails (spec §10.4).
+    let renderer: AresRenderer;
+    if (opts.forceGL2 || typeof navigator === "undefined" || !navigator.gpu || file.header.geometryProfile === GeometryProfile.VoxelVolume) {
+      renderer = await WebGL2Renderer.create(opts.canvas);
+    } else {
+      try {
+        renderer = await WebGPURenderer.create(opts.canvas);
+      } catch (e) {
+        console.warn("[ares] WebGPU init failed, falling back to WebGL2:", e);
+        renderer = await WebGL2Renderer.create(opts.canvas);
+      }
+    }
     renderer.resize(opts.canvas.width, opts.canvas.height);
     renderer.setNormalEncoding(file.superblock.normalEncoding); // 0 = legacy i8×4, 1 = oct16
     renderer.setRelief(reliefFromMeta(file.superblock.meta));   // sheet reliefs: silhouettes cut at draw time
 
     // Texture: video track (spec §7.1) if present, else still atlas (§7.7).
     let textureVideo: TextureVideo | null = null;
-    if (vinfo) {
+    if (vinfo && texFrames) {
       const tv = new TextureVideo(
         { fourcc: vinfo.fourcc, width: vinfo.width, height: vinfo.height },
-        (i) => texFrames[i] ?? null,
+        (i) => texFrames.get(i) ?? null,
         file.superblock.gopLength || 30,
-        file.header.frameCount,
+        totalFrames,
       );
       textureVideo = (await tv.configure()) ? tv : (console.warn("[ares] texture video unsupported:", tv.error), null);
     } else {
@@ -609,38 +645,149 @@ export class AresPlayer {
       }
     }
 
+    const vcodecName = vinfo ? ({ AV01: "AV1", AV02: "AV2", VP09: "VP9", HVC1: "HEVC", AVC1: "H.264" }[vinfo.fourcc] ?? vinfo.fourcc) : "";
     const textureLabel = vinfo
-      ? `${vinfo.fourcc === "AV01" ? "AV1" : "VP9"} video ${vinfo.width}²`
+      ? `${vcodecName} video ${vinfo.width}²`
       : (Demuxer.textureAtlas(file) ? `still atlas ${file.superblock.texture.width}²` : "none");
 
     // Audio (spec §11.5 OPUS): WebCodecs decode → Web Audio; the audio clock then leads the video.
     let audio: AudioTrack | null = null;
-    if (atrack && opts.audio !== false && audioPackets.length) {
-      const at = new AudioTrack(atrack, audioPackets);
-      if (at.available && await AudioTrack.isSupported(atrack)) {
-        audio = at;
-        if (opts.volume !== undefined) at.setVolume(opts.volume);
-        if (opts.muted) at.setMuted(true);
-      } else console.warn("[ares] audio track present but Opus decode is unsupported here — playing silent");
+    if (atrack && opts.audio !== false) {
+      const initPackets: AudioPacketRef[] = [];
+      if (!source.isStreaming) {
+        for (let gi = 0; gi < file.gopIndex.length; gi++) {
+          const c = source.getChunkSync(gi);
+          if (c) for (const p of Demuxer.audioPackets(file, c.header, c.bytes)) initPackets.push(p);
+        }
+      } else {
+        const c0 = source.getChunkSync(0);
+        if (c0) for (const p of Demuxer.audioPackets(file, c0.header, c0.bytes)) initPackets.push(p);
+      }
+      if (initPackets.length || source.isStreaming) {
+        const at = new AudioTrack(atrack, initPackets);
+        if (await AudioTrack.isSupported(atrack)) {
+          audio = at;
+          if (opts.volume !== undefined) at.setVolume(opts.volume);
+          if (opts.muted) at.setMuted(true);
+        } else console.warn("[ares] audio track present but Opus decode is unsupported here — playing silent");
+      }
     }
-    const player = new AresPlayer(opts, file, renderer, frames, bytes.byteLength, textureVideo, textureLabel, audio);
+    const player = new AresPlayer(opts, source, file, renderer, frames, texFrames, source.totalBytes, textureVideo, textureLabel, audio);
+
+    // Index all chunks immediately in whole-buffer mode, or just already-cached chunks when streaming.
+    for (let gi = 0; gi < file.gopIndex.length; gi++) {
+      const c = source.getChunkSync(gi);
+      if (c) player.indexChunk(gi, c);
+    }
 
     // Worker-thread geometry decode (spec §10.7): opt-in; falls back to main-thread decode
     // if the worker can't boot (e.g. module workers without import-map inheritance).
     // Splat frames decode on the main thread in this build (one meshopt call per stream).
-    if (opts.useWorker && !player.splat) {
+    if (opts.useWorker && !player.splat && !player.volume) {
       const dec = new WorkerGeometryDecoder(opts.workerUrl);
       try { await dec.ready; player.workerDec = dec; }
       catch (e) { console.warn("[ares] worker decode unavailable, using main-thread decode:", e); dec.dispose(); }
     }
 
-    // Present frame 0 → TTFF.
+    // Present frame 0 → TTFF; start prefetching upcoming chunks in streaming mode.
     player.present(0);
     player.ttffMs = performance.now() - t0;
     player.renderCurrent();
     player.emitStats();
     opts.onFrame?.(0, 0);
+    if (source.isStreaming) source.prefetchAhead(0, player.prefetchChunks, opts.loop !== false);
     return player;
+  }
+
+  private activeTrackId(): number | undefined {
+    if (this.geomTracks.length <= 1) return undefined;
+    return this.geomTracks[this.activeTierIdx]?.trackId;
+  }
+
+  /** Populate `frames[]`, `texFrames`, and `audio` for a loaded chunk at the active LOD tier. */
+  private indexChunk(gopIdx: number, chunk: CachedChunk): void {
+    const gop = this.file.gopIndex[gopIdx];
+    if (!gop) return;
+    const blocks = Demuxer.geometryBlocks(this.file, chunk.header, this.activeTrackId(), chunk.bytes);
+    let keyframeIndex = gop.frameStart;
+    blocks.forEach((b, i) => {
+      const gi = gop.frameStart + i;
+      if (b.type === BlockType.GeometryI) keyframeIndex = gi;
+      this.frames[gi] = { block: b.data, type: b.type, keyframeIndex, gopBox: chunk.header.gopAabb, ptsUs: gi * this.usPerFrame };
+    });
+    if (this.texFrames) {
+      for (const tf of Demuxer.textureFrames(this.file, chunk.header, gop.frameStart, chunk.bytes)) {
+        this.texFrames.set(tf.frameIndex, { data: tf.data, isKey: tf.isKey, frameIndex: tf.frameIndex });
+      }
+    }
+    if (this.audio && this.source.isStreaming) {
+      this.audio.appendPackets(Demuxer.audioPackets(this.file, chunk.header, chunk.bytes));
+    }
+    this.indexedGops.add(gopIdx);
+  }
+
+  /** Ensure the GOP containing `idx` is indexed; triggers async range fetch if streaming and not yet cached. */
+  private ensureFrameReady(idx: number): FrameRef | null {
+    const gopIdx = this.source.gopIndexForFrame(idx);
+    if (gopIdx < 0) return null;
+    this.source.pinGop(gopIdx);
+    // ABR check on GOP boundaries when tierMode === "auto" and multiple tiers exist.
+    if (gopIdx !== this.lastGopIdx) {
+      this.lastGopIdx = gopIdx;
+      if (this.tierMode === "auto" && this.geomTracks.length > 1) this.maybeAbrSwitch();
+      if (this.source.isStreaming) this.source.prefetchAhead(gopIdx, this.prefetchChunks, this.loopMode === "loop");
+    }
+    if (!this.indexedGops.has(gopIdx)) {
+      const cached = this.source.getChunkSync(gopIdx);
+      if (cached) {
+        this.indexChunk(gopIdx, cached);
+      } else if (this.source.isStreaming) {
+        void this.source.loadChunk(gopIdx).then((loaded) => {
+          if (this.disposed) return;
+          this.indexChunk(gopIdx, loaded);
+          const curTarget = this.frameIndexForClock();
+          if (this.source.gopIndexForFrame(curTarget) === gopIdx && this.presented !== curTarget) {
+            this.present(curTarget);
+            this.renderCurrent();
+            this.emitStats();
+          }
+        }).catch(() => { /* N4: hold last frame cleanly on transient fetch error */ });
+        return null;
+      }
+    }
+    return this.frames[idx] ?? null;
+  }
+
+  private maybeAbrSwitch(): void {
+    const maxTier = this.geomTracks.length - 1;
+    if (maxTier <= 0) return;
+    // Step down if decode+upload approaches 10 ms/frame or stream throughput trails clip bitrate.
+    const clipBps = this.file.header.durationUs > 0n
+      ? (this.fileBytes * 8) / (Number(this.file.header.durationUs) / 1e6)
+      : 0;
+    const bwTight = this.source.isStreaming && this.source.bandwidthBps > 0 && clipBps > 0 && this.source.bandwidthBps < clipBps * 1.15;
+    const cpuTight = this.cpuEma > 10;
+    const bwHeadroom = !this.source.isStreaming || this.source.bandwidthBps === 0 || clipBps === 0 || this.source.bandwidthBps > clipBps * 1.8;
+    const cpuHeadroom = this.cpuEma > 0 && this.cpuEma < 4;
+    let next = this.activeTierIdx;
+    if ((bwTight || cpuTight) && next < maxTier) next++;
+    else if (bwHeadroom && cpuHeadroom && next > 0) next--;
+    if (next !== this.activeTierIdx) this.applyTierIndex(next);
+  }
+
+  private applyTierIndex(tierIdx: number): void {
+    if (tierIdx === this.activeTierIdx) return;
+    this.activeTierIdx = tierIdx;
+    this.indexedGops.clear();
+    this.frames.fill(null);
+    this.decodedIdx = -1;
+    this.uploadedGopKey = -1;
+    this.workerDone = null;
+    this.seekGen++;
+    for (let gi = 0; gi < this.file.gopIndex.length; gi++) {
+      const c = this.source.getChunkSync(gi);
+      if (c) this.indexChunk(gi, c);
+    }
   }
 
   /**
@@ -650,9 +797,18 @@ export class AresPlayer {
    */
   private present(idx: number, prefetch = false): number {
     if (idx === this.presented) { this.pumpTexture(idx); return 0; }
-    const ref = this.frames[idx];
+    const ref = this.ensureFrameReady(idx);
     if (!ref) return 0;
     const t0 = performance.now();
+    if (this.volume) {
+      if(ref.type!==BlockType.GeometryI)throw new Error('Volume profile requires intra frames');
+      const decoded=decodeVolumeBlock(ref.block);
+      this.decEma=performance.now()-t0;
+      if(!this.renderer.uploadVolume)throw new Error('Volume renderer unavailable');
+      this.renderer.uploadVolume(decoded);this.presented=idx;this.decodedIdx=idx;
+      this.curVerts=decoded.dimensions.reduce((a,b)=>a*b,1);
+      this.cpuEma=performance.now()-t0;return this.cpuEma;
+    }
     if (this.splat) {
       // Splat profile: I-frames are self-contained; P-frames (dynamic splat profile) apply position
       // deltas + births/deaths to the previous frame, re-rolled from the keyframe on any jump.
@@ -671,12 +827,14 @@ export class AresPlayer {
     }
     let positionsQ: Uint16Array;
     let decMs: number;
-    if (this.workerDone && this.workerDone.idx === idx) {
+    if (this.workerDone && this.workerDone.idx === idx && this.workerDone.gen === this.seekGen &&
+        (this.workerDone.res.indices || this.uploadedGopKey === ref.keyframeIndex)) {
       const done = this.workerDone;               // worker prefetched this frame (spec §10.7)
       this.workerDone = null;
       positionsQ = this.applyWorkerResult(idx, done.res);
       decMs = done.res.decodeMs;                  // decoded off-thread; report the worker's time
     } else {
+      this.workerDone = null;
       positionsQ = this.decodeGeomFrame(idx);
       decMs = performance.now() - t0;
     }
@@ -785,18 +943,23 @@ export class AresPlayer {
   /** Set by create() when opts.useWorker and the worker booted; null → sync decode path. */
   workerDec: WorkerGeometryDecoder | null = null;
   private workerBusy = false;
-  private workerDone: { idx: number; res: WorkerDecodeResult } | null = null;
+  private seekGen = 0;
+  private workerDone: { idx: number; gen: number; res: WorkerDecodeResult } | null = null;
 
   /** Kick a decode of the next frame on the worker if it's idle (sequential prefetch). */
   private pumpWorker(): void {
-    if (!this.workerDec || this.workerBusy || this.splat) return;
+    if (this.disposed || !this.workerDec || this.workerBusy || this.splat || this.volume) return;
+    const { in: lo, out: hi } = this.getTrim();
     const n = this.frames.length;
-    const next = this.loopMode === "loop" ? (this.presented + 1) % n : this.presented + 1;
-    if (next >= n || next === this.presented) return;
-    if (this.workerDone?.idx === next) return;             // already decoded, waiting to present
+    const next = this.presented + 1 <= hi
+      ? this.presented + 1
+      : (this.loopMode === "loop" ? lo : -1);
+    if (next < 0 || next >= n || next === this.presented) return;
+    if (this.workerDone?.idx === next && this.workerDone.gen === this.seekGen) return;
     this.workerDone = null;                                // stale prefetch for a frame we skipped past
     const ref = this.frames[next];
     if (!ref) return;
+    const gen = this.seekGen;
     let job: Promise<WorkerDecodeResult>;
     if (ref.type === BlockType.GeometryI) {
       job = this.workerDec.decodeI(ref.block);
@@ -811,7 +974,7 @@ export class AresPlayer {
     }
     this.workerBusy = true;
     job.then(
-      (res) => { this.workerBusy = false; this.workerDone = { idx: next, res }; },
+      (res) => { this.workerBusy = false; if (!this.disposed && gen === this.seekGen) this.workerDone = { idx: next, gen, res }; },
       (e) => { this.workerBusy = false; console.warn("[ares] worker decode failed, sync fallback:", e); },
     );
   }
@@ -842,9 +1005,10 @@ export class AresPlayer {
   private texSettleFor = -1;
   private texSettleTries = 0;
   private texRetryPending = false;
+  private texRetryRaf = 0;
   /** Poll the texture decoder for the freshest frame ≤ idx and upload it if it's new. */
   private pumpTexture(idx: number): void {
-    if (!this.textureVideo || idx < 0) return;
+    if (this.disposed || !this.textureVideo || idx < 0) return;
     if (idx !== this.texSettleFor) { this.texSettleFor = idx; this.texSettleTries = 0; }
     // Retries widen the feed look-ahead (capped inside a GOP): some hardware decoders hold
     // frames until more input arrives.
@@ -860,22 +1024,31 @@ export class AresPlayer {
     if (!this.raf && !this.texRetryPending && this.texSettleTries < 30) {
       this.texRetryPending = true;
       this.texSettleTries++;
-      requestAnimationFrame(() => {
+      this.texRetryRaf = requestAnimationFrame(() => {
+        this.texRetryRaf = 0;
         this.texRetryPending = false;
-        if (this.presented === idx && !this.raf) { this.pumpTexture(idx); this.renderCurrent(); }
+        if (!this.disposed && this.presented === idx && !this.raf) { this.pumpTexture(idx); this.renderCurrent(); }
       });
     }
   }
 
   private renderCurrent(): void {
-    const ref = this.frames[this.presented] ?? this.frames[0]!;
+    if (this.disposed) return;
+    const ref = this.frames[this.presented] ?? this.frames[0];
+    if (!ref) return;
     const aspect = this.opts.canvas.width / Math.max(1, this.opts.canvas.height);
+    if(this.volume){
+      this.renderer.renderVolume?.(orbitMatrices(this.orbit,aspect).viewProj,ref.gopBox);
+      return;
+    }
     if (this.gridOn) this.updateGridParams();
     if (this.splat) {
       const m = orbitMatrices(this.orbit, aspect);
       this.uploadFx(m.eye);
       const dec = this.curSplat;
-      if (dec) {
+      // On WebGPU, the renderer sorts splats directly on the GPU via compute radix sort;
+      // WebGL2 fallback uses the CPU counting sorter.
+      if (dec && !this.renderer.gpuSplatSort) {
         const mv = this.modelMat ? multiply(m.view, this.modelMat) : m.view;
         const order = this.sorter.update(dec.positionsQ, dec.count, ref.gopBox, this.invLevels, mv, this.presented);
         if (order) this.renderer.setSplatOrder(order);
@@ -933,6 +1106,12 @@ export class AresPlayer {
 
   /** True when the file carries the Gaussian splat profile (spec §6.8) rather than meshes. */
   isSplat(): boolean { return this.splat; }
+  /** True when the file carries the RGB-density VoxelVolume profile (spec §11.6.4). */
+  isVolume(): boolean { return this.volume; }
+  /** Active container geometry profile (MeshIPB | SplatIPB | VideoGeometry | VoxelVolume). */
+  getGeometryProfile(): GeometryProfile { return this.file.header.geometryProfile; }
+  /** Actual graphics backend selected for this player instance ("webgpu" | "webgl2"). */
+  getBackend(): "webgpu" | "webgl2" { return this.renderer.backend; }
   /** Splat count / SH degree of the presented frame (null for mesh clips). */
   getSplatInfo(): { count: number; shDegree: number } | null {
     return this.splat && this.curSplat ? { count: this.curSplat.count, shDegree: this.curSplat.shDegree } : null;
@@ -946,7 +1125,7 @@ export class AresPlayer {
   play(): void {
     if (this.playing) return;
     const { in: lo, out: hi } = this.getTrim();
-    const usPerFrame = 1e6 / this.file.header.fps;
+    const usPerFrame = this.usPerFrame;
     // A "once" clip parked on its out point restarts from the in point instead of no-op'ing.
     if (this.loopMode === "once" && this.presented >= hi) this.clockUs = lo * usPerFrame;
     // Pressing play from inside a trimmed-off head jumps to the in point: the trim says those frames
@@ -1005,15 +1184,22 @@ export class AresPlayer {
    * clockUsToFrame.
    */
   seekFrame(idx: number): void {
-    this.seekClockUs(frameToClockUs(idx, this.file.header.fps));
+    this.seekClockUs(frameToClockUs(idx, this.fps));
   }
 
   /** The seek body, shared so seek() and seekFrame() cannot drift: every scrub, arrow key and
    *  timeline click in the demo now enters through seekFrame, so anything added to one of these
    *  tails and not the other would silently miss half the app. */
   private seekClockUs(us: number): void {
+    if (this.disposed) return;
+    this.seekGen++;
+    this.workerDone = null;
     this.clockUs = us;
     const idx = this.frameIndexForClock();
+    if (this.source.isStreaming) {
+      const targetGop = this.source.gopIndexForFrame(idx);
+      if (targetGop >= 0) this.source.cancelExcept(targetGop);
+    }
     this.present(idx);
     this.renderCurrent();
     this.emitStats();
@@ -1023,9 +1209,43 @@ export class AresPlayer {
 
   /** The CLIP's frame rate (header fps) — what every frame↔seconds conversion has to divide by.
    *  Not PlayerStats.fps, which is the rolling RENDER-rate EMA and has nothing to do with the clip. */
-  getClipFps(): number { return this.file.header.fps; }
+  getClipFps(): number { return this.fps; }
 
-  setTier(_t: "auto" | number): void { /* single tier in P1 (spec §7.6 ladder is P3) */ }
+  /** Select LOD tier: "auto" enables ABR switching at GOP boundaries, or pass 0..N-1 for a manual rung (spec §9.3). */
+  setTier(t: "auto" | number): void {
+    this.tierMode = t;
+    if (this.geomTracks.length <= 1) return;
+    const nextIdx = t === "auto"
+      ? this.activeTierIdx
+      : Math.max(0, Math.min(this.geomTracks.length - 1, Math.round(t)));
+    if (nextIdx !== this.activeTierIdx) {
+      this.applyTierIndex(nextIdx);
+      const cur = this.presented >= 0 ? this.presented : this.frameIndexForClock();
+      this.presented = -1;
+      this.present(cur);
+      this.renderCurrent();
+      this.emitStats();
+    }
+  }
+  /** Available geometry LOD tiers declared by this file (sorted ascending; 0 = highest quality). */
+  getTiers(): { tier: number; trackId: number; codecFourcc: string }[] {
+    return this.geomTracks.map((t) => ({ tier: t.tier, trackId: t.trackId, codecFourcc: t.codecFourcc }));
+  }
+  /** Currently active tier index and mode ("auto" | number). */
+  getActiveTier(): { mode: "auto" | number; index: number; tier: number } {
+    return { mode: this.tierMode, index: this.activeTierIdx, tier: this.geomTracks[this.activeTierIdx]?.tier ?? 0 };
+  }
+  /** Progressive streaming diagnostics (spec §9.4 / N3 cache budget). */
+  getStreamStats(): { streaming: boolean; loadedChunks: number; totalChunks: number; residentBytes: number; requestCount: number; bandwidthBps: number } {
+    return {
+      streaming: this.source.isStreaming,
+      loadedChunks: this.source.loadedChunkCount,
+      totalChunks: this.source.totalChunkCount,
+      residentBytes: this.source.residentBytes,
+      requestCount: this.source.requestCount,
+      bandwidthBps: this.source.bandwidthBps,
+    };
+  }
 
   /** Playback behavior at the clip ends. "loop" = wrap to 0 (default, = the old opts.loop!==false);
    *  "pingpong" = reverse at each end (triangle wave); "once" = clamp on the last frame + auto-pause.
@@ -1053,7 +1273,7 @@ export class AresPlayer {
   }
 
   private frameIndexForClock(): number {
-    const raw = clockUsToFrame(this.clockUs, this.file.header.fps);
+    const raw = clockUsToFrame(this.clockUs, this.fps);
     const { in: lo, out: hi } = this.getTrim();
     const span = hi - lo + 1;
     // At or before the out point the clock maps straight through — that keeps a seek to ANY frame
@@ -1078,13 +1298,14 @@ export class AresPlayer {
     if (this.autoOrbit && !this.dragging) this.autoOrbitStep(dtSec);
     const idx = this.frameIndexForClock();
     if (idx !== this.presented) {
-      this.present(idx, true); this.opts.onFrame?.(this.frames[idx]!.ptsUs / 1e6, idx);
+      this.present(idx, true); this.opts.onFrame?.((this.frames[idx]?.ptsUs ?? idx * this.usPerFrame) / 1e6, idx);
     } else this.pumpTexture(idx);
     this.renderCurrent();
     this.emitStats();
   }
 
   private loop = (now: number): void => {
+    if (this.disposed) { this.raf = 0; return; }
     this.raf = requestAnimationFrame(this.loop);
     const dt = Math.min(0.05, (now - this.lastNow) / 1000);
     this.lastNow = now;
@@ -1101,7 +1322,7 @@ export class AresPlayer {
     const advanced = idx !== this.presented;
     if (advanced) {
       this.present(idx, true);
-      this.opts.onFrame?.(this.frames[idx]!.ptsUs / 1e6, idx);
+      this.opts.onFrame?.((this.frames[idx]?.ptsUs ?? idx * this.usPerFrame) / 1e6, idx);
       if (this.loopMode === "once" && idx >= this.getTrim().out) {
         this.playing = false;               // reached the out point once → auto-pause (fires onEnded once)
         this.audio?.stop();
@@ -1146,20 +1367,16 @@ export class AresPlayer {
   private texApplied = 0;
 
   getStats(): PlayerStats {
-    const avgBytes = this.frames.reduce((s, f) => s + f.block.byteLength, 0) / Math.max(1, this.frames.length);
-    // Per-GOP mode, not a file-wide `.some()` flip (Task J discrepancy fix): a GOP is "temporal"
-    // when its topology was stable enough for P-frame deltas (1 I-frame + N P-frames); an "intra"
-    // GOP re-encodes every one of its frames as its own I-frame. Every GOP contributes exactly one
-    // I-frame when ALL gops are temporal, so iCount === gopIndex.length iff the whole file is
-    // temporal; iCount > gopIndex.length means at least one GOP fell back to intra. The old
-    // `.some(type === GeometryPB)` check mislabeled files that are almost entirely intra as
-    // "temporal" whenever even a single small GOP (e.g. a short tail remainder) happened to pass
-    // the encoder's topology-stability check — measured on bridgette-08d.ares: 451 of 455 frames
-    // are intra (15 of 16 GOPs), but one 5-frame tail GOP's 4 P-frames flipped the whole label.
-    let iCount = 0, pbCount = 0;
-    for (const f of this.frames) { if (f.type === BlockType.GeometryPB) pbCount++; else iCount++; }
+    let loadedBytes = 0, loadedFrames = 0, iCount = 0, pbCount = 0;
+    for (const f of this.frames) {
+      if (!f) continue;
+      loadedBytes += f.block.byteLength;
+      loadedFrames++;
+      if (f.type === BlockType.GeometryPB) pbCount++; else iCount++;
+    }
+    const avgBytes = loadedBytes / Math.max(1, loadedFrames);
     const numGops = this.file.gopIndex.length;
-    const geometryMode = this.splat
+    const geometryMode = this.volume ? 'RGB-density voxel volume' : this.splat
       ? (pbCount === 0 ? `splat intra (SH ${this.file.superblock.shDegree})` : `splat I+P (SH ${this.file.superblock.shDegree})`)
       : pbCount === 0 ? "meshopt intra"
       : iCount === numGops ? "meshopt I+P (temporal)"
@@ -1171,12 +1388,12 @@ export class AresPlayer {
       fps: this.fpsEma,
       frameIndex: this.presented,
       frameCount: this.frames.length,
-      requestCount: 1,
+      requestCount: Math.max(1, this.source.requestCount),
       vertexCount: this.curVerts,
       avgFrameKB: avgBytes / 1024,
       fileKB: this.fileBytes / 1024,
       textureLabel: this.textureLabel,
-      audioLabel: this.audio ? `Opus 48 kHz ${this.audio ? (Demuxer.audioTrack(this.file)?.channels === 1 ? "mono" : "stereo") : ""}` : "none",
+      audioLabel: this.audio ? `Opus 48 kHz ${Demuxer.audioTrack(this.file)?.channels === 1 ? "mono" : "stereo"}` : "none",
       geometryMode,
     };
   }
@@ -1184,20 +1401,25 @@ export class AresPlayer {
 
   private attachPointer(): void {
     const c = this.opts.canvas;
+    this.pointerAbort?.abort();
+    const ac = new AbortController();
+    this.pointerAbort = ac;
+    const sig = { signal: ac.signal };
     // Left-drag (button 0) orbits; middle-drag (button 1, the scroll-wheel button) pans XY; wheel zooms.
     c.addEventListener("pointerdown", (e) => {
+      if (this.disposed) return;
       this.dragging = true;
       this.panning = e.button === 1 || e.pointerType === "mouse" && e.buttons === 4;
       if (this.panning) e.preventDefault();        // suppress middle-click autoscroll
       this.lastPtr = [e.clientX, e.clientY];
       // Forwarded events (editor nav pass-through) carry pointerIds the canvas can't capture.
       try { c.setPointerCapture(e.pointerId); } catch { /* synthetic/forwarded pointer */ }
-    });
+    }, sig);
     const end = (e: PointerEvent) => { this.dragging = false; this.panning = false; try { c.releasePointerCapture(e.pointerId); } catch { /* ignore */ } };
-    c.addEventListener("pointerup", end);
-    c.addEventListener("pointercancel", end);
+    c.addEventListener("pointerup", end, sig);
+    c.addEventListener("pointercancel", end, sig);
     c.addEventListener("pointermove", (e) => {
-      if (!this.dragging) return;
+      if (this.disposed || !this.dragging) return;
       const dx = e.clientX - this.lastPtr[0]!, dy = e.clientY - this.lastPtr[1]!;
       if (this.panning) {
         // Move the orbit target in the camera's screen plane so content follows the cursor.
@@ -1215,44 +1437,47 @@ export class AresPlayer {
       }
       this.lastPtr = [e.clientX, e.clientY];
       this.renderIfIdle();
-    });
+    }, sig);
     // Middle button on some browsers still tries autoscroll on mousedown; cancel it there too.
-    c.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); });
+    c.addEventListener("mousedown", (e) => { if (e.button === 1) e.preventDefault(); }, sig);
     c.addEventListener("wheel", (e) => {
+      if (this.disposed) return;
       e.preventDefault();
       if (this.relief) this.zoomRelief(Math.sign(e.deltaY));
       else this.orbit.distance = Math.max(this.baseDistance * 0.15, Math.min(this.baseDistance * 5, this.orbit.distance * (1 + Math.sign(e.deltaY) * 0.08)));
       this.renderIfIdle();
-    }, { passive: false });
+    }, { passive: false, signal: ac.signal });
   }
 
-  /**
-   * Repaint after a camera change when the internal rAF loop ISN'T running (paused, startPaused,
-   * or host-driven players). loop() repaints every tick, so during playback camera moves are drawn
-   * for free — but a paused player has no loop, so drag/zoom mutated `orbit` and nothing repainted
-   * until play() started, which then "jumped" the model to the accumulated orbit. (The axis gizmo
-   * runs its own rAF off the same camera, so it moved while the model sat still — the tell.)
-   * Coalesced to one frame so a drag burst costs one draw.
-   */
   private idleRaf = 0;
   private renderIfIdle(): void {
-    if (this.raf || this.idleRaf) return;
+    if (this.disposed || this.raf || this.idleRaf) return;
     this.idleRaf = requestAnimationFrame(() => {
       this.idleRaf = 0;
-      if (this.raf) return;              // the real loop took over in the meantime
+      if (this.disposed || this.raf) return;              // the real loop took over in the meantime
       this.renderCurrent();
     });
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.seekGen++;
+    this.workerDone = null;
+    this.pointerAbort?.abort();
+    this.pointerAbort = null;
     if (this.raf) cancelAnimationFrame(this.raf);
     if (this.idleRaf) cancelAnimationFrame(this.idleRaf);
+    if (this.texRetryRaf) cancelAnimationFrame(this.texRetryRaf);
     this.raf = 0;
     this.idleRaf = 0;
+    this.texRetryRaf = 0;
+    this.texRetryPending = false;
     this.playing = false;
     this.audio?.dispose();
     this.textureVideo?.dispose();
     this.workerDec?.dispose();
+    this.source.dispose();
     this.renderer.dispose();
   }
 }

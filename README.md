@@ -30,14 +30,18 @@ Two companion documents summarize the project at different depths:
   apps/phase0-probe/     Capability probe: WebGPU adapters, WebCodecs HW decode, isolation
   apps/demo/             The app: Viewer | Compare | Convert | Settings | Compute (+ mesh editor);
                          depth-card.js + depth-worker.js + depth-browser.js: 2D video → 2.5D
-  packages/core/         @ares/core    container demux, geometry decode, WebGPU + WebGL2
-                                       renderers, WebCodecs texture, edits, AresPlayer
-  packages/encoder/      @ares/encoder OBJ/PLY importers, splat importers (SPZ, 3DGS PLY, .splat,
-                                       glTF+KHR_gaussian_splatting, SOG), temporal GOP builder, meshopt
-                                       encode, VP9/AV1 texture mux, exporters, `ares` CLI
+  packages/core/         @ares/core    container demux, HTTP Range streaming + LOD tiers, GPU radix
+                                       splat sort, geometry decode, WebGPU + WebGL2 renderers,
+                                       WebCodecs texture, edits, AresPlayer
+  packages/encoder/      @ares/encoder OBJ/PLY/splat importers, temporal GOP builder, meshopt
+                                       encode, parallel/HW VP9/AV1/HEVC/AVC texture mux, live
+                                       volumetric capture + RGB-guided depth refinement, `ares` CLI
   packages/three/        @ares/three   AresObject (THREE.Object3D wrapper)
   packages/react/        @ares/react   <Ares/> for @react-three/fiber
-  tools/serve.mjs        Zero-dependency dev server: COOP/COEP headers + local GUI endpoints
+  tools/serve.mjs        Zero-dependency dev server: COOP/COEP headers, Range streaming, local GUI
+  tools/capture-bridge.mjs             Direct-to-ARES live capture HTTP ingest bridge
+  tools/nlode-live-capture.py          Live capture client using paired nLode phone NPU/GPU offload
+  tools/headset/unity/                 Unity C# live capture sender (AresLiveCaptureSender.cs)
   tools/installer.mjs    Component catalog + installers behind the Settings tab (GPU-aware)
   tools/shell-integration.mjs, tools/msix/   Windows right-click "Convert to .ares" verb
   tools/sam-service/     Local FastAPI service: SAM segmentation (editor assist), SAM 3 video
@@ -73,9 +77,12 @@ importer uses zstd from `node:zlib`. The browser packages themselves need no par
 | Unlit viewport mode | Shipped (2026-07-16) | `litMix` in both renderers; video-textured captures carry baked lighting, lit shading double-lights them |
 | Targeted temporal (P2 for repack captures) | Shipped (2026-07-16) | motion-gated coherent spans + per-span registration; [docs/targeted-temporal.md](docs/targeted-temporal.md) |
 | RGBD rebuild pipeline (2.5D → volumetric) | Hybrid assembly staged (2026-07-17) | mask → upscale → fused depth → normal detail → template back; [docs/rgbd-rebuild-pipeline.md](docs/rgbd-rebuild-pipeline.md) |
-| P4 Gaussian splat profile (intra + dynamic P-frames) | Shipped (2026-09-07) | `SPLT` track, both renderers, SPZ/3DGS PLY/.splat/glTF+KHR_gaussian_splatting/SOG import, `ares export`, P-frames with births/deaths; spec 6.8, 11.6.3 |
+| P4 Gaussian splat profile (intra + dynamic P-frames) | Shipped (2026-09-07) | `SPLT` track, both renderers, GPU radix sort (`splat-sort-gpu.ts`), SPZ/3DGS PLY/.splat/glTF/SOG import, P-frames with births/deaths; spec 6.8, 11.6.3 |
 | Audio track (Opus) | Shipped (2026-09-07) | `--audio`, per-chunk audio block, WebCodecs decode, audio-led clock; spec 11.5, 11.6.2a |
-| P3 streaming/ABR, P5 importers (mesh formats), P6 hardening | Not started | spec 14 |
+| HTTP Range streaming & multi-tier LOD | Shipped (2026-12-12) | `AresStreamSource` (`stream.ts`), `HeaderFlags.HasTiers`, `--tiers`, `?tier=`, progressive GOP prefetch |
+| Parallel GOP & HW video texture encode | Shipped (2026-12-12) | `--jobs` parallel ffmpeg GOP workers + `--hwaccel auto\|nvenc\|qsv\|amf` AV1/VP9 probe with SW fallback |
+| Direct-to-ARES live capture & depth refinement | Shipped (2026-12-12) | `live-capture.ts`, `depth-refine.ts`, `capture-calib.ts`, `tools/capture-bridge.mjs`, `tools/nlode-live-capture.py`, companion standalone Quest 3 app (`../ARES-Quest`) |
+| P5 importers (additional mesh formats), P6 hardening | Planned | spec 14 |
 
 Measured highlights on the real capture (details and provenance in
 [docs/size-comparison.md](docs/size-comparison.md) and the [whitepaper](docs/whitepaper.md)):

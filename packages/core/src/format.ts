@@ -11,8 +11,8 @@ export const VERSION_MAJOR = 0;
 export const VERSION_MINOR = 2;
 export const HEADER_SIZE = 64;
 
-export enum GeometryProfile { MeshIPB = 0, SplatIPB = 1, VideoGeometry = 2 }
-export enum TextureCodec { None = 0, AV1 = 1, VP9 = 2, HEVC = 3, AVC = 4 }
+export enum GeometryProfile { MeshIPB = 0, SplatIPB = 1, VideoGeometry = 2, VoxelVolume = 3 }
+export enum TextureCodec { None = 0, AV1 = 1, VP9 = 2, HEVC = 3, AVC = 4, AV2 = 5 }
 export enum IntraCodec { Meshopt = 0, Draco = 1, Raw = 2 }
 export enum EntropyCodec { RangeANS = 0, None = 1 }
 export enum TrackType { Geometry = 0, TextureColor = 1, TextureAux = 2, Audio = 3, Metadata = 4 }
@@ -24,6 +24,8 @@ export const HeaderFlags = {
   HasAudio: 1 << 1,
   CrossOriginHint: 1 << 2,
   HasAux: 1 << 3,
+  /** Container carries multiple LOD/quality tiers as distinct track IDs in the track directory (spec §9.3, §11.5). */
+  HasTiers: 1 << 4,
 } as const;
 
 /** Geometry attribute presence bits in a geometry block's `attr_mask` (spec §11.6.1). */
@@ -40,10 +42,15 @@ export const FourCC = {
   Draco: "DRAC",
   /** Splat-profile geometry track (spec §6.8, §11.6.3): meshopt-coded quantized splat streams. */
   Splat: "SPLT",
+  /** Volumetric RGB-density voxel grid, volume block version 1 (spec §11.6.4). */
+  Voxel: "VX08",
   AV1: "AV01",
+  AV2: "AV02",
   VP9: "VP09",
+  HEVC: "HVC1",
+  AVC: "AVC1",
   PNGAtlas: "PNG0",
-  /** Audio track: Opus packets, one block per chunk (spec §11.6). */
+  /** Audio track: Opus packets, one block per chunk (spec §11.6.2a). */
   Opus: "OPUS",
 } as const;
 
