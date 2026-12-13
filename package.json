@@ -16,6 +16,7 @@
     "start": "node ARES.mjs",
     "serve": "node tools/serve.mjs",
     "capture:bridge": "node tools/capture-bridge.mjs",
+    "studio:server": "node tools/studio-upgrade.mjs",
     "probe": "node ARES.mjs probe",
     "bench": "node bench/dist/run.js",
     "test": "tsc -b && node --test \"packages/*/test/*.test.mjs\" \"tools/reconstruct/*.test.mjs\"",
