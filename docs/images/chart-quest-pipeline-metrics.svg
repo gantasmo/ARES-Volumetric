@@ -34,5 +34,5 @@
   <rect x="398" y="166" width="140" height="12" rx="2" fill="#7c3aed"/>
   <text x="544" y="176" font-size="10.5" font-weight="700" fill="#5b21b6">86.1 ms warm</text>
 
-  <text x="398" y="193" font-size="10" fill="#64748b">Quest HEVC 1280×704@15fps: 14.0 → 6.2 Mbps (-56%) + 4×4/2×2 planar merge</text>
+  <text x="398" y="192" font-size="9.2" fill="#64748b">Quest HEVC 1280×704@15fps: 14.0 → 6.2 Mbps (-56%) + planar merge</text>
 </svg>

@@ -125,7 +125,7 @@ def md_to_html(md_text: str, base_dir: Path, title: str) -> str:
 <style>
   @page {{
     size: letter;
-    margin: 0.45in 0.5in 0.5in 0.5in;
+    margin: 0.38in 0.45in 0.44in 0.45in;
     @bottom-left {{
       content: "{html.escape(title)}";
       font: 8pt Arial, sans-serif;
@@ -140,61 +140,68 @@ def md_to_html(md_text: str, base_dir: Path, title: str) -> str:
   * {{ box-sizing: border-box; }}
   body {{
     font-family: Arial, Helvetica, sans-serif;
-    font-size: 9.2pt;
-    line-height: 1.38;
+    font-size: 8.9pt;
+    line-height: 1.34;
     color: #1e293b;
     margin: 0;
   }}
   h1 {{
-    font-size: 15pt;
+    font-size: 14.5pt;
     color: #0f172a;
-    margin: 0 0 8pt 0;
-    padding-bottom: 5pt;
+    margin: 0 0 6pt 0;
+    padding-bottom: 4pt;
     border-bottom: 1.5pt solid #0284c7;
   }}
   h2 {{
-    font-size: 11pt;
+    font-size: 10.6pt;
     color: #0369a1;
-    margin: 10pt 0 4pt 0;
+    margin: 8pt 0 3.5pt 0;
     break-after: avoid;
   }}
-  p {{ margin: 0 0 6pt 0; text-align: left; }}
-  ul, ol {{ margin: 0 0 6pt 0; padding-left: 16pt; }}
-  li {{ margin: 0 0 3.5pt 0; }}
+  p {{ margin: 0 0 5pt 0; text-align: left; }}
+  ul, ol {{ margin: 0 0 5pt 0; padding-left: 15pt; }}
+  li {{ margin: 0 0 2.8pt 0; }}
   code {{
     font-family: Consolas, monospace;
-    font-size: 8.3pt;
+    font-size: 8pt;
     background: #f1f5f9;
-    padding: 0.5pt 3pt;
+    padding: 0.5pt 2.5pt;
     border-radius: 2pt;
     color: #0f172a;
   }}
   figure {{
-    margin: 5pt 0 7pt 0;
-    padding: 4pt;
+    margin: 4pt auto 6pt auto;
+    padding: 3.5pt;
     background: #f8fafc;
     border: 0.6pt solid #cbd5e1;
     border-radius: 4pt;
     break-inside: avoid;
     text-align: center;
   }}
+  .fig-single {{
+    width: fit-content;
+    max-width: 100%;
+  }}
   .fig-single img {{
     display: block;
     margin: 0 auto;
     max-width: 100%;
-    max-height: 2.35in;
+    max-height: 1.75in;
     width: auto;
     height: auto;
     border-radius: 2pt;
   }}
+  .fig-svg {{
+    width: 100%;
+  }}
   .fig-svg img {{
-    max-height: 1.95in;
+    max-height: 1.78in;
     width: 100%;
   }}
   .fig-grid {{
     display: grid;
     gap: 6pt;
-    margin: 5pt 0 7pt 0;
+    margin: 4pt 0 6pt 0;
     break-inside: avoid;
   }}
   .fig-grid.cols-2 {{ grid-template-columns: 1fr 1fr; }}
@@ -202,20 +209,21 @@ def md_to_html(md_text: str, base_dir: Path, title: str) -> str:
   .fig-cell {{
     margin: 0;
     padding: 3.5pt;
+    width: 100%;
   }}
   .fig-cell img {{
     display: block;
     margin: 0 auto;
     max-width: 100%;
-    max-height: 1.85in;
+    max-height: 1.72in;
     width: auto;
     height: auto;
     border-radius: 2pt;
   }}
   figcaption {{
-    margin-top: 3pt;
-    font-size: 7.6pt;
-    line-height: 1.25;
+    margin-top: 2.5pt;
+    font-size: 7.4pt;
+    line-height: 1.22;
     color: #475569;
   }}
 </style>
