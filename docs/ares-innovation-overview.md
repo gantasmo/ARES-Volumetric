@@ -8,14 +8,22 @@ ARES Volumetric and its companion headset application ARES-Quest unify volumetri
 
 ARES Volumetric replaces multi-file volumetric asset sequences with a single binary stream (`.ares` v0.2) designed for hardware-accelerated browser and headset playback. Geometry and imagery are coupled at closed Group of Pictures (GOP) boundaries so seeking, HTTP Range LOD streaming, and playback synchronization operate on one deterministic unit.
 
+![Delivered container size and decode latency comparison across Raw OBJ+PNG, Draco-GLB, 4DViews, and ARES v0.2](images/chart-delivery-comparison.svg)
+
 - **GPU-Native Quantized Geometry**: Vertex coordinates are quantized to 14 bits per GOP bounding volume and compressed with `meshoptimizer` (`0.4–0.8 ms/frame` CPU decode). Vertices remain in `UNorm16` form through upload and are dequantized directly inside the vertex shader, removing CPU float unpacking and cutting GPU memory bandwidth.
 - **Hardware-Silicon Texture Transport**: Surface imagery is muxed directly inside each GOP block as closed AV1, VP9, HEVC, or AVC bitstreams. WebCodecs in browsers and Android `MediaCodec` on headsets decode textures on dedicated video hardware rather than loading per-frame image files.
 - **Unified Mesh, Gaussian Splat, and Audio Tracks**: The container carries triangle meshes (`MSHO`), dynamic 3D Gaussian splats (`SPLT`) with delta P-frame births and deaths sorted via a WebGPU GPU radix sort, and interleaved Opus audio blocks within one timeline.
 - **World-Anchored Non-Destructive Editing and Targeted Temporal P-Frames**: Edits are stored as keyframed world-space regions (crop boxes, brushes, and SAM 3 bitmaps) in `.edits.json` sidecars so live previews and final bakes match regardless of changing per-frame vertex topology. When motion spans are coherent, targeted temporal registration aligns vertex connectivity across frames to emit position-delta P-frames.
 
+![WebGPU viewer playback with live container metrics (left) and world-anchored wireframe crop and SAM 3 editor (right)](images/viewer-daniel.png)
+
+![World-anchored wireframe mesh editing and SAM 3 segmentation interface](images/editor-wireframe.png)
+
 ## 2. Standalone Quest 3 Stereo Capture and Depth Reconstruction (`ARES-Quest`)
 
 `ARES-Quest` runs standalone volumetric capture and playback on Meta Quest 3 by compiling `meshoptimizer` to ARM64 (`libaresmesh.so`) and encoding `1280×704` hardware `HVC1` video (`6.2 Mbps` at `15 fps`) alongside refined 3D geometry.
+
+![Quest 3 dual-eye passthrough capture thumbnail showing zero-ghosting near-field hand alignment over a tabletop](images/quest-video-thumb.jpg)
 
 1. **Depth-First Dual-Eye Stereo Stitching (`AresStereoStitch.shader`)**: Using per-device Camera2 extrinsics (`HeadFromCamera`), Pass 0 reprojects both hardware stereo depth slices (`_EnvironmentDepthTexture[0..1]`) into a centered virtual camera (`320×176` `RFloat`). Pass 1 fills pinholes and computes edge-jump metrics, and Pass 2 samples the primary Left passthrough camera at that refined surface depth while blending the Right camera across fringe regions, eliminating parallax ghosting on near hands.
 2. **6DoF Pose-Warped Temporal Depth Stabilization**: `StabilizeDepthPoseWarped` warps each prior depth map into the current camera pose via 3D rotation and translation before applying inverse-depth exponential smoothing. This removes depth breathing during head motion and classifies steady background pixels (`staticDepthMask`) separately from moving subjects.
@@ -24,10 +32,16 @@ ARES Volumetric replaces multi-file volumetric asset sequences with a single bin
 
 ## 3. Multi-Room Environment Reconstruction and Memory
 
+![Quest 3 environment texture capacity and measured pipeline latency comparison](images/chart-quest-pipeline-metrics.svg)
+
 - **Temporally Addressable Paused-Frame Environment Bank (`.tenv`)**: During World-Locked video, `AresTemporalEnvBuilder` tracks up to 48 steady novel viewpoints (`< 55°/s`, `>= 18°` turn or `>= 0.30 m` walk) in an unbounded 5.5 cm 3D voxel hash and writes only newly observed geometry with `2×2` planar merging. On playback, `AresViewer` freezes each decoded `1280×704` frame into a GPU `Texture2DArray` slice via `Graphics.CopyTexture` (`~0.05 ms`), providing up to 43.2 megapixels of multi-room background imagery with zero duplicate texture bytes on disk and an `Offset 2, 2` depth bias so live moving subjects composite cleanly in front.
 - **Unbounded Sparse-Chunk TSDF Object and Room Reconstruction**: Both `AresTsdfFusion` (`1.0 cm` Object, `2.2 cm` Space) and `AresSceneMemory` (`4.0 cm` Room) allocate `16³` voxel chunks dynamically on a spatial hash, removing fixed bounding-cube limits. Objects bake watertight Surface Nets meshes with Taubin smoothing and `4096×4096` 6-view super-resolution `1280p` atlases; persistent rooms extract Manhattan and general flat planes via 2D greedy rectangle decomposition paired with an area-proportional `2560×2560` photographic atlas.
 
+![Multi-view fused chart and TSDF reconstruction renders across six camera angles](figures/poster-reconstruction/fig4-fused-chart-renders.png)
+
 ## 4. Hybrid Phone NPU, PC Studio Neural Completion, and Spatial UX
+
+![RGB input, temporal neural depth alignment, and SAM 3 subject segmentation pipeline used for volumetric reconstruction](img/depth-vda-subject-compare.png)
 
 - **Wireless Phone NPU Metric Fusion (`nLode`)**: Pairing a mobile NPU streams `yolo26n-seg` segmentation masks and neural `zipdepth` detail, which is least-squares anchored to Quest 3 hardware depth (`1/z_metric = a · d_neural + b`) for metric-scale micro-detail.
 - **PC Studio Reconstruction and Real-Time Body Offload (`studio-upgrade.mjs`)**: Over local HTTP, takes can invoke server-side `SAM 3` segmentation, `MoGe-2` depth completion, and `SAM 3D Body` (`DINOv3`) 360-degree body synthesis assisted by audio-guided, horizontally un-mirrored mirror captures (`360° Self`). For live streaming, `instanthmr-worker.py` runs `instanthmr-nano.onnx` and `mhr-body.onnx` to return an 18,439-vertex (36,874-triangle) posed body mesh in 86.1 ms warm latency.

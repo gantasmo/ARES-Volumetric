@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 215" width="760" height="215" font-family="Arial, Helvetica, sans-serif">
+  <rect width="760" height="215" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="18" y="24" font-size="13" font-weight="700" fill="#0f172a">Quest 3 Capture &amp; Hybrid Offload Architecture Gains</text>
+
+  <!-- Left panel: Environment Texture Budget -->
+  <rect x="18" y="38" width="352" height="160" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="30" y="58" font-size="11.5" font-weight="700" fill="#0f172a">Environment Texture Capacity (Zero Extra Bytes)</text>
+
+  <text x="30" y="84" font-size="10.5" fill="#475569">Discrete Tile Atlas (120 × 64²)</text>
+  <rect x="30" y="90" width="8" height="16" rx="2" fill="#94a3b8"/>
+  <text x="44" y="102" font-size="10.5" font-weight="600" fill="#475569">0.49 MP (fixed slot cap)</text>
+
+  <text x="30" y="128" font-size="10.5" fill="#475569">Continuous 360° Strip (1280×512)</text>
+  <rect x="30" y="134" width="12" height="16" rx="2" fill="#64748b"/>
+  <text x="48" y="146" font-size="10.5" font-weight="600" fill="#475569">0.66 MP (+73% video height)</text>
+
+  <text x="30" y="172" font-size="10.5" font-weight="700" fill="#0369a1">Temporal Texture2DArray (48 × 1280×704)</text>
+  <rect x="30" y="178" width="245" height="14" rx="2" fill="#0284c7"/>
+  <text x="282" y="189" font-size="10.5" font-weight="700" fill="#0369a1">43.2 MP</text>
+
+  <!-- Right panel: Measured Timings & Video Bitrate -->
+  <rect x="386" y="38" width="356" height="160" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="398" y="58" font-size="11.5" font-weight="700" fill="#0f172a">Measured Latency &amp; Bitrate Budget</text>
+
+  <text x="398" y="84" font-size="10.5" fill="#334155">Texture2DArray GPU Freeze (CopyTexture)</text>
+  <rect x="398" y="90" width="6" height="12" rx="2" fill="#0ea5e9"/>
+  <text x="410" y="100" font-size="10.5" font-weight="700" fill="#0369a1">~0.05 ms / keyframe</text>
+
+  <text x="398" y="122" font-size="10.5" fill="#334155">Meshopt Geometry Decode (Web/Quest)</text>
+  <rect x="398" y="128" width="16" height="12" rx="2" fill="#0284c7"/>
+  <text x="420" y="138" font-size="10.5" font-weight="700" fill="#0369a1">0.4–0.8 ms / frame</text>
+
+  <text x="398" y="160" font-size="10.5" fill="#334155">PC Studio InstantHMR (18,439v MHR Mesh)</text>
+  <rect x="398" y="166" width="140" height="12" rx="2" fill="#7c3aed"/>
+  <text x="544" y="176" font-size="10.5" font-weight="700" fill="#5b21b6">86.1 ms warm</text>
+
+  <text x="398" y="193" font-size="10" fill="#64748b">Quest HEVC 1280×704@15fps: 14.0 → 6.2 Mbps (-56%) + 4×4/2×2 planar merge</text>
+</svg>
