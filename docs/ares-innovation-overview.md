@@ -55,3 +55,7 @@ ARES Volumetric replaces multi-file volumetric asset sequences with a single bin
 ## 5. Summary and Implications
 
 Together, ARES Volumetric and ARES-Quest move volumetric video out of multi-camera studio rigs and heavyweight offline asset pipelines onto untethered consumer hardware. Storing geometry in GPU-native quantized form alongside hardware-decoded video textures shrinks delivery to a single seekable stream, while adaptive planar simplification and temporally addressable keyframe banks let one standalone Quest 3 capture full-resolution moving subjects and expansive 3D environments within tight mobile bandwidth and memory budgets. Because the same `.ares` v0.2 container supports browser WebGPU playback, non-destructive world-anchored editing, and optional neural reconstruction via phone NPU or PC Studio offload, capture, editing, and distribution share one interoperable format from headset recording through final playback.
+
+## 6. Planned Work
+
+- **Phone-Captured Face Scans and Phone-Guided 360° Self Capture (`nLode`)**: Extend the paired `nLode` phone link so users can scan their face with the phone camera (headset on or off) and perform full 360-degree self-capture directly from the paired phone without needing a mirror or removing the headset mid-session.
