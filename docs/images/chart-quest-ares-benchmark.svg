@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" font-family="Arial, Helvetica, sans-serif">
+  <rect width="760" height="220" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="18" y="23" font-size="12.5" font-weight="700" fill="#0f172a">Measured Quest 3 Capture Benchmarks (60.27 s Stereo Video, TSDF Object, Planar Room)</text>
+
+  <!-- Left card: Geometry Compression & Planar Reduction -->
+  <rect x="18" y="36" width="356" height="168" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="30" y="55" font-size="11" font-weight="700" fill="#0f172a">60.27 s Quest 3 Video (904 Frames @ 15 fps)</text>
+
+  <text x="30" y="79" font-size="10" fill="#475569">Raw Float32 Mesh Geometry (904f)</text>
+  <rect x="30" y="84" width="245" height="13" rx="2" fill="#94a3b8"/>
+  <text x="281" y="94" font-size="10" font-weight="600" fill="#334155">337.1 MB</text>
+
+  <text x="30" y="114" font-size="10" font-weight="700" fill="#0369a1">ARES Meshopt Quantized Geometry</text>
+  <rect x="30" y="119" width="54" height="13" rx="2" fill="#0284c7"/>
+  <text x="90" y="129" font-size="10" font-weight="700" fill="#0369a1">74.7 MB (4.5× smaller · 0.224 ms/f decode)</text>
+
+  <text x="30" y="149" font-size="10" fill="#475569">Unmerged 193×109 Relief Grid</text>
+  <rect x="30" y="154" width="215" height="13" rx="2" fill="#cbd5e1"/>
+  <text x="251" y="164" font-size="10" font-weight="600" fill="#475569">41,472 tris/f</text>
+
+  <text x="30" y="182" font-size="10" font-weight="700" fill="#0f766e">Adaptive Planar Merged Mesh</text>
+  <rect x="30" y="187" width="55" height="11" rx="2" fill="#0d9488"/>
+  <text x="91" y="196" font-size="10" font-weight="700" fill="#0f766e">10,694 tris/f avg (3.88× fewer tris)</text>
+
+  <!-- Right card: Container Breakdown Across Modes -->
+  <rect x="386" y="36" width="356" height="168" rx="6" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="398" y="55" font-size="11" font-weight="700" fill="#0f172a">Delivered .ares Container Size &amp; Decode Speed</text>
+
+  <text x="398" y="80" font-size="10" font-weight="700" fill="#0369a1">Quest 3 Stereo Video (60.27 s, 904f, HVC1)</text>
+  <rect x="398" y="86" width="150" height="13" rx="2" fill="#0284c7"/>
+  <rect x="548" y="86" width="68" height="13" rx="2" fill="#38bdf8"/>
+  <text x="622" y="96" font-size="10" font-weight="700" fill="#0f172a">108.7 MB (1.80 MB/s)</text>
+
+  <text x="398" y="118" font-size="10" font-weight="700" fill="#5b21b6">TSDF Object Scan (133f, 84 views, 153k tris)</text>
+  <rect x="398" y="124" width="34" height="13" rx="2" fill="#7c3aed"/>
+  <rect x="432" y="124" width="72" height="13" rx="2" fill="#a78bfa"/>
+  <text x="510" y="134" font-size="10" font-weight="700" fill="#4c1d95">5.17 MB · 4.27 ms</text>
+
+  <text x="398" y="156" font-size="10" font-weight="700" fill="#0f766e">Low-Poly Planar Room (6,967 panels, 2.5K atlas)</text>
+  <rect x="398" y="162" width="16" height="13" rx="2" fill="#0d9488"/>
+  <rect x="414" y="162" width="142" height="13" rx="2" fill="#5eead4"/>
+  <text x="562" y="172" font-size="10" font-weight="700" fill="#115e59">7.63 MB · 1.38 ms</text>
+
+  <text x="398" y="194" font-size="9.5" fill="#64748b">Dark bar = meshopt geometry · Light bar = HEVC / PNG texture</text>
+</svg>
