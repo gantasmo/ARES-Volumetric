@@ -38,6 +38,22 @@ const SAFE_NAME = /^[a-zA-Z0-9._-]+$/;
 
 const jobs = new Map();
 let samProc = null;
+let hmrWorker = null;
+let hmrReadyInfo = null;
+let hmrQueue = Promise.resolve();
+
+function findInstantHmrDir() {
+  const env = process.env.INSTANTHMR_DIR;
+  if (env && existsSync(join(env, "instanthmr-nano.onnx"))) return env;
+  const candidates = [
+    join(ROOT, "models", "instanthmr"),
+    join(dirname(ROOT), "SA3_onDevice", "dist", "vision-models", "instanthmr"),
+  ];
+  for (const c of candidates) {
+    if (existsSync(join(c, "instanthmr-nano.onnx")) && existsSync(join(c, "mhr-body.onnx"))) return c;
+  }
+  return null;
+}
 
 function sendJson(res, status, obj) {
   const body = Buffer.from(JSON.stringify(obj), "utf8");
@@ -46,7 +62,7 @@ function sendJson(res, status, obj) {
     "Content-Length": body.byteLength,
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-Ares-Edits-Length, X-Ares-Mode, X-Ares-Subject",
+    "Access-Control-Allow-Headers": "Content-Type, X-Ares-Edits-Length, X-Ares-Poses-Length, X-Ares-BackRefs-Length, X-Ares-Mode, X-Ares-Subject",
     "Cache-Control": "no-store",
   });
   res.end(body);
@@ -117,7 +133,70 @@ function detectCachedModels() {
     depthAnythingV2Large: hasHub("depth-anything/Depth-Anything-V2-Large-hf"),
     depthAnythingV2Metric: hasHub("depth-anything/Depth-Anything-V2-Metric-Indoor-Base-hf"),
     vdaLarge: existsSync(join(vdaModelsDir, "video_depth_anything_vitl.pth")),
+    instantHmr: !!findInstantHmrDir(),
   };
+}
+
+function ensureInstantHmrWorker() {
+  if (hmrWorker && hmrWorker.exitCode === null && hmrReadyInfo?.ready) return Promise.resolve(hmrWorker);
+  const P = installPaths(ROOT);
+  const py = existsSync(P.envPy) ? P.envPy : "python";
+  const script = join(ROOT, "tools", "instanthmr-worker.py");
+  return new Promise((resolveW, rejectW) => {
+    const child = spawn(py, [script], { cwd: ROOT, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    let buf = "";
+    let settled = false;
+    child.pending = null;
+    child.stdout.on("data", (d) => {
+      buf += d.toString("utf8");
+      let idx;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (!settled) {
+          settled = true;
+          if (msg.ready) {
+            hmrWorker = child;
+            hmrReadyInfo = msg;
+            resolveW(child);
+          } else {
+            child.kill();
+            rejectW(new Error(msg.error || "InstantHMR worker failed to start"));
+          }
+        } else if (child.pending) {
+          const p = child.pending;
+          child.pending = null;
+          p.resolve(msg);
+        }
+      }
+    });
+    child.on("error", (err) => {
+      if (!settled) { settled = true; rejectW(err); }
+      if (child.pending) { child.pending.reject(err); child.pending = null; }
+      if (hmrWorker === child) hmrWorker = null;
+    });
+    child.on("close", (code) => {
+      const err = new Error(`InstantHMR worker exited (${code})`);
+      if (!settled) { settled = true; rejectW(err); }
+      if (child.pending) { child.pending.reject(err); child.pending = null; }
+      if (hmrWorker === child) hmrWorker = null;
+    });
+  });
+}
+
+function runInstantHmrFrame(jpgBuf, focal) {
+  const next = hmrQueue.then(async () => {
+    const w = await ensureInstantHmrWorker();
+    return new Promise((resolveReq, rejectReq) => {
+      w.pending = { resolve: resolveReq, reject: rejectReq };
+      w.stdin.write(JSON.stringify({ jpg_b64: jpgBuf.toString("base64"), focal }) + "\n");
+    });
+  });
+  hmrQueue = next.catch(() => {});
+  return next;
 }
 
 async function fetchJson(url, opts = {}) {
@@ -185,11 +264,15 @@ async function extractAresVideo(aresPath, jobDir, ffExe) {
 
   const videoMp4 = join(jobDir, "source.mp4");
   const fps = Math.max(1, Math.min(60, Math.round(f.header.fps || 15)));
+  const isSplitSceneMem = f.superblock?.meta?.["capture.sceneMemory"] === "split-1280x832" && vid.height >= 832;
   const ffArgs = ["-y", "-hide_banner", "-loglevel", "error"];
   if (inFmtMap[vid.fourcc]) ffArgs.push("-f", inFmtMap[vid.fourcc]);
-  ffArgs.push("-r", String(fps), "-i", rawStreamPath, "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", videoMp4);
+  ffArgs.push("-r", String(fps), "-i", rawStreamPath);
+  // Crop out the bottom 128px persistent scene-memory atlas strip before running GPU neural depth / SAM 3!
+  if (isSplitSceneMem) ffArgs.push("-vf", `crop=${vid.width}:704:0:0`);
+  ffArgs.push("-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", videoMp4);
   await runChild(ffExe, ffArgs);
-  return { file: f, videoMp4, fps, width: vid.width, height: vid.height };
+  return { file: f, videoMp4, fps, width: vid.width, height: isSplitSceneMem ? 704 : vid.height };
 }
 
 async function extractAresFramesToObjDir(aresPath, framesDir, ffExe) {
@@ -308,8 +391,39 @@ async function runStudioJob(job) {
       const wantVolumetric = job.mode === "volumetric";
       const subject = job.subject || (wantVolumetric ? "person" : "");
 
+      // If Quest uploaded captured back-side reference frames (Scan Back), prepend them to the volumetric
+      // input clip so SAM 3D Body + BodyColorAccumulator paint the person's REAL captured back onto the 360° mesh!
+      let activeVideoMp4 = ext.videoMp4;
+      if (wantVolumetric && job.backRefImages && job.backRefImages.length > 0) {
+        setState("backrefs", 18, `Injecting ${job.backRefImages.length} captured 360° back-side reference view(s)…`);
+        const refClips = [];
+        for (let i = 0; i < job.backRefImages.length; i++) {
+          const refMp4 = join(job.dir, `backref-${i}.mp4`);
+          await runChild(ffExe, [
+            "-y", "-hide_banner", "-loglevel", "error",
+            "-loop", "1", "-t", String(2 / ext.fps), "-r", String(ext.fps),
+            "-i", job.backRefImages[i],
+            "-vf", `scale=${ext.width}:${ext.height}:force_original_aspect_ratio=decrease,pad=${ext.width}:${ext.height}:(ow-iw)/2:(oh-ih)/2`,
+            "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p",
+            refMp4,
+          ]);
+          refClips.push(refMp4);
+        }
+        refClips.push(ext.videoMp4);
+        const concatList = join(job.dir, "concat-backrefs.txt");
+        await writeFile(concatList, refClips.map((p) => `file '${p.replace(/\\/g, "/")}'`).join("\n") + "\n", "utf8");
+        const combinedMp4 = join(job.dir, "source-with-backrefs.mp4");
+        await runChild(ffExe, [
+          "-y", "-hide_banner", "-loglevel", "error",
+          "-f", "concat", "-safe", "0", "-i", concatList,
+          "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p",
+          combinedMp4,
+        ]);
+        activeVideoMp4 = combinedMp4;
+      }
+
       const depthPayload = {
-        video: ext.videoMp4,
+        video: activeVideoMp4,
         model: depthModel,
         fps: ext.fps,
         width: 518,
@@ -352,7 +466,7 @@ async function runStudioJob(job) {
         : "Building high-res 2-layer LDI studio .ares…");
 
       const encArgs = [
-        cliJs, "depth", ext.videoMp4,
+        cliJs, "depth", activeVideoMp4,
         "--depth", resolvedRunDir,
         "-o", resultPath,
         "--grid", "224",
@@ -390,7 +504,7 @@ export function createStudioServer(opts = {}) {
         res.writeHead(204, {
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Methods": "GET, POST, HEAD, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, X-Ares-Edits-Length, X-Ares-Mode, X-Ares-Subject",
+          "Access-Control-Allow-Headers": "Content-Type, X-Ares-Edits-Length, X-Ares-Poses-Length, X-Ares-BackRefs-Length, X-Ares-Mode, X-Ares-Subject",
         });
         res.end();
         return;
@@ -418,6 +532,27 @@ export function createStudioServer(opts = {}) {
         return;
       }
 
+      if (req.method === "POST" && pathname === "/studio/realtime-body") {
+        const focal = Number(url.searchParams.get("focal") || 680);
+        const jpgBuf = await readBody(req, 8 * 1024 * 1024);
+        if (jpgBuf.length < 128) { sendJson(res, 400, { error: "empty image" }); return; }
+        const result = await runInstantHmrFrame(jpgBuf, Number.isFinite(focal) && focal > 10 ? focal : 680);
+        if (!result?.ok || !result.bin_b64) {
+          sendJson(res, 500, { error: result?.error || "InstantHMR inference failed" });
+          return;
+        }
+        const bin = Buffer.from(result.bin_b64, "base64");
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": bin.byteLength,
+          "X-Ares-Body-Ms": String(result.ms || 0),
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-store",
+        });
+        res.end(bin);
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/studio/upload") {
         const mode = (url.searchParams.get("mode") || req.headers["x-ares-mode"] || "enhance").toLowerCase();
         if (!["bake", "enhance", "volumetric"].includes(mode)) {
@@ -428,9 +563,12 @@ export function createStudioServer(opts = {}) {
         const safeName = SAFE_NAME.test(rawName) ? rawName : "quest-capture.ares";
         const subject = (url.searchParams.get("subject") || req.headers["x-ares-subject"] || "").toString().trim();
         const editsLen = Math.max(0, Number(req.headers["x-ares-edits-length"] || 0) | 0);
+        const posesLen = Math.max(0, Number(req.headers["x-ares-poses-length"] || 0) | 0);
+        const backRefsLen = Math.max(0, Number(req.headers["x-ares-backrefs-length"] || 0) | 0);
 
         const body = await readBody(req, MAX_UPLOAD_BYTES);
-        if (body.length < editsLen + 64) {
+        const sidecarTotal = editsLen + posesLen + backRefsLen;
+        if (body.length < sidecarTotal + 64) {
           sendJson(res, 400, { error: "payload too small to contain valid .ares file" });
           return;
         }
@@ -439,13 +577,35 @@ export function createStudioServer(opts = {}) {
         const dir = join(outRoot, id);
         await mkdir(dir, { recursive: true });
 
+        let off = 0;
         let editsPath = null;
         if (editsLen > 0) {
           editsPath = join(dir, "quest.edits.json");
-          await writeFile(editsPath, body.subarray(0, editsLen));
+          await writeFile(editsPath, body.subarray(off, off + editsLen));
+          off += editsLen;
+        }
+        let posesPath = null;
+        if (posesLen > 0) {
+          posesPath = join(dir, "quest.poses.json");
+          await writeFile(posesPath, body.subarray(off, off + posesLen));
+          off += posesLen;
+        }
+        const backRefImages = [];
+        if (backRefsLen > 0) {
+          try {
+            const parsed = JSON.parse(body.subarray(off, off + backRefsLen).toString("utf8"));
+            if (Array.isArray(parsed?.images)) {
+              for (let i = 0; i < parsed.images.length && i < 6; i++) {
+                const imgPath = join(dir, `backref-${i}.jpg`);
+                await writeFile(imgPath, Buffer.from(parsed.images[i], "base64"));
+                backRefImages.push(imgPath);
+              }
+            }
+          } catch { /* ignore malformed backrefs */ }
+          off += backRefsLen;
         }
         const inputPath = join(dir, safeName.endsWith(".ares") ? safeName : `${safeName}.ares`);
-        await writeFile(inputPath, body.subarray(editsLen));
+        await writeFile(inputPath, body.subarray(off));
 
         const job = {
           id,
@@ -455,6 +615,8 @@ export function createStudioServer(opts = {}) {
           dir,
           inputPath,
           editsPath,
+          posesPath,
+          backRefImages,
           stage: "queued",
           percent: 5,
           message: "Uploaded to PC Studio · starting…",
