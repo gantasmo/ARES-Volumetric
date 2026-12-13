@@ -26,12 +26,21 @@ ARES Volumetric replaces multi-file volumetric asset sequences with a single bin
 3. **RGB-Guided Inverse-Depth Straight-Line Enforcement**: `JointBilateralUpscale` and `EnforceStraightLines` snap coarse depth transitions to sharp passthrough RGB edges and enforce projective 3D collinearity (`1/z(s) = a·s + b`) along architectural edges, preserving crisp corners on walls, tables, and doorframes (`26,456` straight lines enforced across the 60.27 s capture).
 4. **Watertight Adaptive Planar Quad Merging and LDI Disocclusion Skirts**: `BuildLdiReliefMesh` tests affine inverse-depth planarity (`1/z`) across `4×4` and `2×2` grid blocks, merging flat walls and tabletops into perimeter-stitched fans with unused-vertex compaction (`10,694` triangles per frame average versus `41,472` unmerged) while keeping `193×109` density on faces, hands, and silhouettes. Behind depth jumps, a second LDI backing layer propagates far-side depth and UV coordinates so lateral viewer parallax reveals continuous background instead of hollow cracks.
 
+![3-pass depth-first stereo stitching and 6DoF pose-warped temporal depth stabilization pipeline](images/fig-depth-first-stereo-posewarp.svg)
+
+![Watertight 4×4 and 2×2 perimeter-stitched planar quad merging and 2-layer LDI disocclusion skirt](images/fig-adaptive-merge-and-ldi.svg)
+
 ## 3. Multi-Room Environment Reconstruction and Memory
 
 ![Quest 3 environment texture capacity and measured pipeline latency comparison](images/chart-quest-pipeline-metrics.svg)
 
 - **Temporally Addressable Paused-Frame Environment Bank (`.tenv`)**: During World-Locked video, `AresTemporalEnvBuilder` tracks up to 48 steady novel viewpoints (`< 55°/s`, `>= 18°` turn or `>= 0.30 m` walk) in an unbounded 5.5 cm 3D voxel hash and writes only newly observed geometry with `2×2` planar merging. On playback, `AresViewer` freezes each decoded `1280×704` frame into a GPU `Texture2DArray` slice via `Graphics.CopyTexture` (`~0.05 ms`), providing up to 43.2 megapixels of multi-room background imagery with zero duplicate texture bytes on disk and an `Offset 2, 2` depth bias so live moving subjects composite cleanly in front.
+
+![Temporally addressable paused-frame Texture2DArray environment bank and depth-biased compositing](images/fig-temporal-env-bank.svg)
+
 - **Unbounded Sparse-Chunk TSDF Object and Room Reconstruction**: Both `AresTsdfFusion` (`1.0 cm` Object, `2.2 cm` Space) and `AresSceneMemory` (`4.0 cm` Room) allocate `16³` voxel chunks dynamically on a spatial hash, removing fixed bounding-cube limits. Objects bake watertight Surface Nets meshes (`5.17 MB`, `306,776` vertices, `153,388` triangles in the measured table scan) with Taubin smoothing and `4096×4096` 6-view super-resolution `1280p` atlases; persistent rooms extract Manhattan and general flat planes via 2D greedy rectangle decomposition (`7.63 MB`, `6,967` panels, `56,578` triangles) paired with an area-proportional `2560×2560` photographic atlas.
+
+![Planar morphological hole-filling, plane snapping, greedy straight-line rectangle merge, and area-proportional atlas packing](images/fig-planar-hole-fill-merge.svg)
 
 ![Real Quest 3 reconstructions: (1) 1.5 cm TSDF table object scan, (2) watertight TSDF wireframe mesh, and (3) low-poly Manhattan planar room with 2560×2560 photographic atlas](images/quest-tsdf-object-room-renders.png)
 

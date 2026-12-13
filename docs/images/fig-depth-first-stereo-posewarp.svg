@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 178" width="760" height="178" font-family="Arial, Helvetica, sans-serif">
+  <rect width="760" height="178" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="16" y="21" font-size="12" font-weight="700" fill="#0f172a">Depth-First 3-Pass Dual-Eye Stereo Stitch &amp; 6DoF Pose-Warped Temporal Depth</text>
+
+  <!-- Left: 3-Pass Depth-First Stereo Stitch -->
+  <rect x="16" y="32" width="376" height="134" rx="5" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="26" y="48" font-size="10" font-weight="700" fill="#0369a1">A. 3-Pass Depth-First Stereo Stitch (AresStereoStitch.shader)</text>
+  <g transform="translate(26,56)">
+    <rect x="0" y="4" width="84" height="38" rx="3" fill="#f1f5f9" stroke="#94a3b8"/>
+    <text x="6" y="19" font-size="8.2" font-weight="700" fill="#0f172a">Pass 0: Depth</text>
+    <text x="6" y="32" font-size="7.7" fill="#475569">L+R Depth[0..1]</text>
+
+    <path d="M87 23 L99 23" stroke="#0284c7" stroke-width="1.6"/>
+
+    <rect x="102" y="4" width="96" height="38" rx="3" fill="#e0f2fe" stroke="#0284c7"/>
+    <text x="108" y="19" font-size="8.2" font-weight="700" fill="#0369a1">Pass 1: Refine</text>
+    <text x="108" y="32" font-size="7.7" fill="#334155">5-Tap Edge Smooth</text>
+
+    <path d="M201 23 L213 23" stroke="#0284c7" stroke-width="1.6"/>
+
+    <rect x="216" y="4" width="136" height="38" rx="3" fill="#f0fdf4" stroke="#0d9488"/>
+    <text x="223" y="19" font-size="8.2" font-weight="700" fill="#0f766e">Pass 2: Zero-Ghost RGB</text>
+    <text x="223" y="32" font-size="7.7" fill="#334155">Left Core + Right Fringe</text>
+
+    <text x="0" y="62" font-size="8.2" fill="#334155">• Camera2 HeadFromCamera extrinsics fix 11° pitch &amp; 3.2 cm eye offset</text>
+    <text x="0" y="76" font-size="8.2" fill="#334155">• Pass 2 reprojects at already-smoothed Pass 1 metric depth → 0 px</text>
+    <text x="0" y="89" font-size="8.2" fill="#0f766e">  parallax doubling on near hands while preserving wide stereo FOV</text>
+  </g>
+
+  <!-- Right: 6DoF Pose-Warped Temporal Depth -->
+  <rect x="404" y="32" width="340" height="134" rx="5" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="414" y="48" font-size="10" font-weight="700" fill="#0369a1">B. 6DoF Pose-Warped Temporal Stabilization</text>
+  <g transform="translate(414,56)">
+    <!-- Pose t-1 and Pose t -->
+    <rect x="0" y="6" width="90" height="44" rx="3" fill="#f5f3ff" stroke="#7c3aed"/>
+    <text x="8" y="22" font-size="8.4" font-weight="700" fill="#5b21b6">Frame t (pCur)</text>
+    <text x="8" y="35" font-size="7.8" fill="#475569">3D pose + depth</text>
+
+    <path d="M94 28 L138 28" stroke="#7c3aed" stroke-width="1.6"/>
+    <text x="95" y="19" font-size="7.4" font-weight="700" fill="#6d28d9">R·p + t</text>
+
+    <rect x="142" y="6" width="90" height="44" rx="3" fill="#f1f5f9" stroke="#64748b"/>
+    <text x="150" y="22" font-size="8.4" font-weight="700" fill="#334155">Frame t-1</text>
+    <text x="150" y="35" font-size="7.8" fill="#475569">Sample z_prev</text>
+
+    <rect x="242" y="6" width="78" height="44" rx="3" fill="#ecfdf5" stroke="#059669"/>
+    <text x="248" y="22" font-size="8.2" font-weight="700" fill="#047857">1/z EMA</text>
+    <text x="248" y="35" font-size="7.6" fill="#065f46">+ staticMask</text>
+
+    <text x="0" y="69" font-size="8.2" fill="#334155">• Warps every pixel into prior 6DoF head pose before EMA</text>
+    <text x="0" y="83" font-size="8.2" fill="#334155">• Rejects moving hands (rel Δz &gt; 4.5%) so static walls stay locked</text>
+  </g>
+</svg>

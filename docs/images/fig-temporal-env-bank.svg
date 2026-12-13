@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 190" width="760" height="190" font-family="Arial, Helvetica, sans-serif">
+  <rect width="760" height="190" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="16" y="21" font-size="12" font-weight="700" fill="#0f172a">Temporally Addressable Paused-Frame Environment Bank (.tenv + GPU Texture2DArray)</text>
+
+  <!-- Left: Multi-room camera walk + 5.5 cm voxel deduplication -->
+  <rect x="16" y="32" width="356" height="146" rx="5" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="26" y="48" font-size="10" font-weight="700" fill="#0369a1">1. Multi-Room Novel-View Capture (5.5 cm 3D Voxel Hash)</text>
+  <g transform="translate(26,56)">
+    <!-- Room walls (L-shaped hallway/corner) -->
+    <polyline points="12,102 12,12 220,12 220,58 145,58 145,102" fill="none" stroke="#334155" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Keyframe frustums K0, K1, K2 -->
+    <polygon points="48,80 20,20 76,20" fill="#0284c7" fill-opacity="0.18" stroke="#0284c7" stroke-width="1.3"/>
+    <circle cx="48" cy="80" r="4" fill="#0284c7"/><text x="32" y="94" font-size="8.2" font-weight="700" fill="#0369a1">K₀ (f=0)</text>
+
+    <polygon points="108,74 92,18 164,28" fill="#7c3aed" fill-opacity="0.18" stroke="#7c3aed" stroke-width="1.3"/>
+    <circle cx="108" cy="74" r="4" fill="#7c3aed"/><text x="90" y="90" font-size="8.2" font-weight="700" fill="#6d28d9">K₁ (≥18°)</text>
+
+    <polygon points="184,36 216,16 216,54" fill="#0d9488" fill-opacity="0.22" stroke="#0d9488" stroke-width="1.3"/>
+    <circle cx="184" cy="36" r="4" fill="#0d9488"/><text x="166" y="48" font-size="8.2" font-weight="700" fill="#0f766e">K₂ (≥0.3m)</text>
+
+    <!-- Walk path -->
+    <path d="M48 80 Q 82 78, 108 74 T 184 36" fill="none" stroke="#64748b" stroke-width="1.3" stroke-dasharray="3,2"/>
+
+    <text x="230" y="24" font-size="8.3" font-weight="700" fill="#0f172a">Deduplication:</text>
+    <text x="230" y="37" font-size="8.1" fill="#475569">• Only new voxels</text>
+    <text x="230" y="49" font-size="8.1" fill="#475569">  added per slice</text>
+    <text x="230" y="65" font-size="8.1" fill="#475569">• Steady gate &lt;55°/s</text>
+    <text x="230" y="77" font-size="8.1" fill="#475569">• 2×2 planar merge</text>
+    <text x="230" y="93" font-size="8.1" font-weight="700" fill="#0f766e">• 0 extra texture</text>
+    <text x="230" y="105" font-size="8.1" font-weight="700" fill="#0f766e">  bytes in .ares</text>
+  </g>
+
+  <!-- Right: GPU Texture2DArray freeze + Offset 2,2 compositing -->
+  <rect x="384" y="32" width="360" height="146" rx="5" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="394" y="48" font-size="10" font-weight="700" fill="#0369a1">2. Playback: CopyTexture Freeze &amp; Depth-Biased Composite</text>
+  <g transform="translate(396,58)">
+    <!-- Live HEVC VideoTex -->
+    <rect x="0" y="6" width="84" height="50" rx="3" fill="#e0f2fe" stroke="#0284c7" stroke-width="1.5"/>
+    <text x="10" y="27" font-size="8.8" font-weight="700" fill="#0369a1">Live videoTex</text>
+    <text x="14" y="40" font-size="8" fill="#334155">1280×704</text>
+    <text x="10" y="69" font-size="8" fill="#475569">Offset(0,0) front</text>
+
+    <!-- CopyTexture arrow -->
+    <path d="M88 30 L124 30" stroke="#0284c7" stroke-width="1.8"/>
+    <text x="86" y="20" font-size="7.6" font-weight="700" fill="#0369a1">CopyTexture</text>
+    <text x="90" y="43" font-size="7.6" fill="#0f766e">~0.05 ms</text>
+
+    <!-- Texture2DArray stack -->
+    <g transform="translate(128,0)">
+      <rect x="14" y="0" width="84" height="48" rx="3" fill="#f0fdf4" stroke="#0d9488" stroke-width="1.2"/>
+      <rect x="7" y="6" width="84" height="48" rx="3" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.2"/>
+      <rect x="0" y="12" width="84" height="48" rx="3" fill="#eff6ff" stroke="#0284c7" stroke-width="1.5"/>
+      <text x="10" y="32" font-size="8.6" font-weight="700" fill="#0f172a">Texture2DArray</text>
+      <text x="10" y="44" font-size="7.8" fill="#334155">48 × 1280×704</text>
+      <text x="10" y="55" font-size="7.6" font-weight="700" fill="#0369a1">43.2 MP GPU bank</text>
+    </g>
+
+    <!-- Shader & Depth bias -->
+    <g transform="translate(238,4)">
+      <rect x="0" y="0" width="98" height="62" rx="4" fill="#f8fafc" stroke="#cbd5e1"/>
+      <text x="7" y="15" font-size="8.2" font-weight="700" fill="#0f172a">TemporalEnv</text>
+      <text x="7" y="28" font-size="7.8" fill="#475569">• Slice UV1.x</text>
+      <text x="7" y="40" font-size="7.8" fill="#475569">• Offset 2, 2</text>
+      <text x="7" y="52" font-size="7.8" fill="#0f766e">• Live wins Z</text>
+    </g>
+
+    <!-- Timeline bar -->
+    <rect x="0" y="84" width="336" height="16" rx="3" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <rect x="0" y="84" width="210" height="16" rx="3" fill="#0284c7" fill-opacity="0.22"/>
+    <circle cx="24" cy="92" r="4" fill="#0284c7"/>
+    <circle cx="112" cy="92" r="4" fill="#7c3aed"/>
+    <circle cx="206" cy="92" r="4" fill="#0d9488"/>
+    <circle cx="288" cy="92" r="4" fill="#94a3b8"/>
+    <text x="8" y="112" font-size="8" fill="#334155">Build mode reveals slices K₀..Kₙ progressively with playback &amp; rewinds cleanly</text>
+  </g>
+</svg>
