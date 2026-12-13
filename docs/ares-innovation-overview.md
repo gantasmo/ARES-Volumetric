@@ -1,5 +1,9 @@
 # Technical Innovation Overview: ARES Volumetric and ARES-Quest
 
+## Abstract
+
+ARES Volumetric and its companion headset application ARES-Quest unify volumetric video capture, 3D surface reconstruction, spatial editing, and hardware-accelerated playback into one portable pipeline. The system pairs 14-bit GPU-dequantized `meshoptimizer` geometry with closed-GOP hardware video bitstreams inside a single `.ares` v0.2 container, allowing standalone headsets and standard web browsers to stream and render dynamic 3D scenes without external workstations or multi-file asset directories. On Meta Quest 3, dual-eye depth-first stereo stitching, 6DoF pose-warped depth stabilization, adaptive planar quad merging, unbounded sparse-chunk TSDF fusion, and a temporally addressable `Texture2DArray` environment bank capture crisp foreground subjects alongside persistent multi-room surroundings, while optional wireless phone NPU and PC Studio links add neural segmentation, depth completion, and 360-degree human body synthesis.
+
 ## 1. Container and Runtime Architecture
 
 ARES Volumetric replaces multi-file volumetric asset sequences with a single binary stream (`.ares` v0.2) designed for hardware-accelerated browser and headset playback. Geometry and imagery are coupled at closed Group of Pictures (GOP) boundaries so seeking, HTTP Range LOD streaming, and playback synchronization operate on one deterministic unit.
@@ -28,3 +32,7 @@ ARES Volumetric replaces multi-file volumetric asset sequences with a single bin
 - **Wireless Phone NPU Metric Fusion (`nLode`)**: Pairing a mobile NPU streams `yolo26n-seg` segmentation masks and neural `zipdepth` detail, which is least-squares anchored to Quest 3 hardware depth (`1/z_metric = a · d_neural + b`) for metric-scale micro-detail.
 - **PC Studio Reconstruction and Real-Time Body Offload (`studio-upgrade.mjs`)**: Over local HTTP, takes can invoke server-side `SAM 3` segmentation, `MoGe-2` depth completion, and `SAM 3D Body` (`DINOv3`) 360-degree body synthesis assisted by audio-guided, horizontally un-mirrored mirror captures (`360° Self`). For live streaming, `instanthmr-worker.py` runs `instanthmr-nano.onnx` and `mhr-body.onnx` to return an 18,439-vertex (36,874-triangle) posed body mesh in 86.1 ms warm latency.
 - **Untethered Spatial Controls**: Capture, thumbnail gallery management with 3D QWERTY renaming, timeline scrubbing, and seam-welded 3D sculpting run inside boundaryless passthrough using a palm-anchored radial menu, OpenXR hand microgestures, and two-hand finger-framing depth lock.
+
+## 5. Summary and Implications
+
+Together, ARES Volumetric and ARES-Quest move volumetric video out of multi-camera studio rigs and heavyweight offline asset pipelines onto untethered consumer hardware. Storing geometry in GPU-native quantized form alongside hardware-decoded video textures shrinks delivery to a single seekable stream, while adaptive planar simplification and temporally addressable keyframe banks let one standalone Quest 3 capture full-resolution moving subjects and expansive 3D environments within tight mobile bandwidth and memory budgets. Because the same `.ares` v0.2 container supports browser WebGPU playback, non-destructive world-anchored editing, and optional neural reconstruction via phone NPU or PC Studio offload, capture, editing, and distribution share one interoperable format from headset recording through final playback.
