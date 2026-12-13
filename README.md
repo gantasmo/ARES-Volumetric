@@ -16,9 +16,10 @@ request, against 1.58 GB across 544 files for the raw OBJ+PNG source. The left p
 live playback stats against a measured Draco-GLB baseline; the size bars underneath place the
 same capture on raw, Draco, 4DViews, and ARES scales.
 
-Two companion documents summarize the project at different depths:
-[docs/whitepaper.md](docs/whitepaper.md) (full technical treatment) and
-[docs/briefing.md](docs/briefing.md) (plain-language overview).
+Three companion documents summarize the project at different depths:
+[docs/whitepaper.md](docs/whitepaper.md) (full technical treatment),
+[docs/briefing.md](docs/briefing.md) (plain-language overview), and
+[docs/ares-innovation-overview.md](docs/ares-innovation-overview.md) ([PDF](docs/ares-innovation-overview.pdf), concise technical overview of ARES Volumetric and ARES-Quest).
 
 ## Layout
 
@@ -40,6 +41,8 @@ Two companion documents summarize the project at different depths:
   packages/react/        @ares/react   <Ares/> for @react-three/fiber
   tools/serve.mjs        Zero-dependency dev server: COOP/COEP headers, Range streaming, local GUI
   tools/capture-bridge.mjs             Direct-to-ARES live capture HTTP ingest bridge
+  tools/studio-upgrade.mjs             PC Studio upgrade server (SAM 3 + MoGe-2 + SAM 3D Body + InstantHMR)
+  tools/instanthmr-worker.py           Persistent ONNX InstantHMR + MHR body worker (86.1 ms warm)
   tools/nlode-live-capture.py          Live capture client using paired nLode phone NPU/GPU offload
   tools/headset/unity/                 Unity C# live capture sender (AresLiveCaptureSender.cs)
   tools/installer.mjs    Component catalog + installers behind the Settings tab (GPU-aware)
@@ -82,6 +85,7 @@ importer uses zstd from `node:zlib`. The browser packages themselves need no par
 | HTTP Range streaming & multi-tier LOD | Shipped (2026-12-12) | `AresStreamSource` (`stream.ts`), `HeaderFlags.HasTiers`, `--tiers`, `?tier=`, progressive GOP prefetch |
 | Parallel GOP & HW video texture encode | Shipped (2026-12-12) | `--jobs` parallel ffmpeg GOP workers + `--hwaccel auto\|nvenc\|qsv\|amf` AV1/VP9 probe with SW fallback |
 | Direct-to-ARES live capture & depth refinement | Shipped (2026-12-12) | `live-capture.ts`, `depth-refine.ts`, `capture-calib.ts`, `tools/capture-bridge.mjs`, `tools/nlode-live-capture.py`, companion standalone Quest 3 app (`../ARES-Quest`) |
+| PC Studio & InstantHMR offload | Shipped (2026-12-12) | `tools/studio-upgrade.mjs`, `tools/instanthmr-worker.py` (`86.1 ms` warm MHR mesh), Quest spatial editor & `360° Self` mirror completion |
 | P5 importers (additional mesh formats), P6 hardening | Planned | spec 14 |
 
 Measured highlights on the real capture (details and provenance in
