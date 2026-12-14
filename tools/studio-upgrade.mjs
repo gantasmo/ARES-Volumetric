@@ -41,6 +41,7 @@ let samProc = null;
 let hmrWorker = null;
 let hmrReadyInfo = null;
 let hmrQueue = Promise.resolve();
+const remoteArm = { active: false, mode: "body", flipX: false, updatedAt: 0 };
 
 function findInstantHmrDir() {
   const env = process.env.INSTANTHMR_DIR;
@@ -187,17 +188,225 @@ function ensureInstantHmrWorker() {
   });
 }
 
-function runInstantHmrFrame(jpgBuf, focal) {
+function runInstantHmrRequest(payload) {
   const next = hmrQueue.then(async () => {
     const w = await ensureInstantHmrWorker();
     return new Promise((resolveReq, rejectReq) => {
       w.pending = { resolve: resolveReq, reject: rejectReq };
-      w.stdin.write(JSON.stringify({ jpg_b64: jpgBuf.toString("base64"), focal }) + "\n");
+      w.stdin.write(JSON.stringify(payload) + "\n");
     });
   });
   hmrQueue = next.catch(() => {});
   return next;
 }
+
+const PHONE_SCAN_HTML = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>ARES Phone 360° & Face Scanner</title>
+<style>
+  :root { color-scheme: dark; --bg:#070c12; --card:#101924; --accent:#2dd4bf; --warn:#f59e0b; --text:#e2f1f8; --muted:#7f9ab0; }
+  * { box-sizing:border-box; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--text); display:flex; flex-direction:column; min-height:100dvh; }
+  header { padding:12px 16px; display:flex; align-items:center; justify-content:space-between; background:var(--card); border-bottom:1px solid #1e2d3d; }
+  header h1 { margin:0; font-size:15px; letter-spacing:.4px; }
+  .pill { font-size:11px; padding:4px 9px; border-radius:99px; background:#142536; color:var(--accent); }
+  .stage { position:relative; flex:1; background:#000; overflow:hidden; display:flex; align-items:center; justify-content:center; min-height:52dvh; }
+  video { width:100%; height:100%; object-fit:cover; }
+  video.mirror { transform:scaleX(-1); }
+  .overlay { position:absolute; inset:0; pointer-events:none; display:flex; flex-direction:column; align-items:center; justify-content:space-between; padding:14px; }
+  .guide-oval { width:min(58vw,240px); height:min(74vw,300px); border:2px dashed rgba(45,212,191,.75); border-radius:50%; margin:auto; display:none; }
+  .guide-oval.show { display:block; }
+  .ring { display:flex; gap:6px; background:rgba(7,12,18,.72); padding:6px 10px; border-radius:99px; backdrop-filter:blur(6px); }
+  .sec { width:16px; height:16px; border-radius:50%; border:1.5px solid #3c546a; background:transparent; transition:.2s; }
+  .sec.done { background:var(--accent); border-color:var(--accent); box-shadow:0 0 8px var(--accent); }
+  .toast { background:rgba(7,12,18,.82); padding:8px 14px; border-radius:10px; font-size:13px; text-align:center; border:1px solid #1e3246; }
+  .controls { padding:12px 14px 18px; background:var(--card); border-top:1px solid #1e2d3d; display:flex; flex-direction:column; gap:10px; }
+  .tabs { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  button { border:0; border-radius:10px; padding:11px 12px; font-size:14px; font-weight:600; cursor:pointer; background:#192838; color:var(--text); }
+  button.active { background:#0f4c5c; color:#fff; outline:1.5px solid var(--accent); }
+  button.primary { background:var(--accent); color:#041318; font-size:15px; padding:13px; }
+  button.primary.recording { background:#ef4444; color:#fff; }
+  .row { display:flex; gap:8px; }
+  .row > button { flex:1; font-size:12px; padding:9px; }
+  .meta { font-size:12px; color:var(--muted); text-align:center; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>ARES Phone Scanner</h1>
+    <span class="pill" id="statusPill">Connecting…</span>
+  </header>
+  <div class="stage">
+    <video id="vid" autoplay playsinline muted></video>
+    <div class="overlay">
+      <div class="ring" id="sectorRing" title="360° Body Sectors"></div>
+      <div class="guide-oval" id="faceOval"></div>
+      <div class="toast" id="toast">Choose Face Scan (headset off) or 360° Body Turnaround</div>
+    </div>
+  </div>
+  <div class="controls">
+    <div class="tabs">
+      <button id="tabBody" class="active">360° Body Scan</button>
+      <button id="tabFace">Face Scan (Headset Off)</button>
+    </div>
+    <button id="btnScan" class="primary">Start 360° Turnaround Scan</button>
+    <div class="row">
+      <button id="btnCam">Flip Camera</button>
+      <button id="btnMirror">Mirror: OFF</button>
+      <button id="btnReset">Reset Scan</button>
+    </div>
+    <div class="meta" id="metaLine">Streams directly into ARES-Quest Live 3D Body (InstantHMR MHR + Blendshapes)</div>
+  </div>
+<canvas id="cvs" style="display:none"></canvas>
+<script>
+(() => {
+  const vid = document.getElementById('vid');
+  const cvs = document.getElementById('cvs');
+  const ctx = cvs.getContext('2d');
+  const ring = document.getElementById('sectorRing');
+  const oval = document.getElementById('faceOval');
+  const toast = document.getElementById('toast');
+  const pill = document.getElementById('statusPill');
+  const btnScan = document.getElementById('btnScan');
+  const tabBody = document.getElementById('tabBody');
+  const tabFace = document.getElementById('tabFace');
+  const btnCam = document.getElementById('btnCam');
+  const btnMirror = document.getElementById('btnMirror');
+  const btnReset = document.getElementById('btnReset');
+  const metaLine = document.getElementById('metaLine');
+
+  let mode = 'body'; // 'body' | 'face'
+  let facing = 'user';
+  let mirror = false;
+  let scanning = false;
+  let stream = null;
+  let busy = false;
+
+  const sectorEls = [];
+  for (let i = 0; i < 8; i++) {
+    const d = document.createElement('div');
+    d.className = 'sec';
+    ring.appendChild(d);
+    sectorEls.push(d);
+  }
+
+  function updateUi() {
+    tabBody.classList.toggle('active', mode === 'body');
+    tabFace.classList.toggle('active', mode === 'face');
+    oval.classList.toggle('show', mode === 'face');
+    ring.style.display = mode === 'body' ? 'flex' : 'none';
+    vid.classList.toggle('mirror', facing === 'user');
+    btnMirror.textContent = 'Mirror: ' + (mirror ? 'ON' : 'OFF');
+    btnScan.classList.toggle('recording', scanning);
+    btnScan.textContent = scanning
+      ? (mode === 'face' ? 'Stop Face Scan' : 'Stop 360° Scan')
+      : (mode === 'face' ? 'Start Face Scan (5 shots)' : 'Start 360° Turnaround Scan');
+  }
+
+  function applyStatus(st) {
+    if (!st) return;
+    if (Array.isArray(st.coveredSectors)) {
+      st.coveredSectors.forEach((v, i) => sectorEls[i]?.classList.toggle('done', !!v));
+    }
+    pill.textContent = 'Body ' + (st.coveragePct || 0) + '% · Face ' + (st.hasFaceScan ? 'OK' : '—');
+    metaLine.textContent = '360°: ' + (st.sectorsCount || 0) + '/8 angles (' + (st.vertexCoveragePct || 0) + '% verts) · Face: ' + (st.faceFrames || 0) + 'f (' + (st.faceCoveragePct || 0) + '%)';
+  }
+
+  async function startCamera() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: facing, width: { ideal: 960 }, height: { ideal: 720 } },
+        audio: false
+      });
+      vid.srcObject = stream;
+    } catch (e) {
+      toast.textContent = 'Camera error: ' + e.message + ' (HTTPS or localhost may be required)';
+    }
+  }
+
+  async function pollStatus() {
+    try {
+      const r = await fetch('/studio/scan/status');
+      if (r.ok) applyStatus(await r.json());
+    } catch {}
+  }
+
+  async function sendOneFrame() {
+    if (busy || !vid.videoWidth) return null;
+    busy = true;
+    try {
+      const tw = 640;
+      const th = Math.max(240, Math.round(vid.videoHeight * (tw / vid.videoWidth)));
+      cvs.width = tw; cvs.height = th;
+      ctx.drawImage(vid, 0, 0, tw, th);
+      const blob = await new Promise(res => cvs.toBlob(res, 'image/jpeg', 0.85));
+      const ep = mode === 'face' ? '/studio/scan/face-frame' : '/studio/scan/body-frame';
+      const url = ep + '?source=phone&flipX=' + (mirror ? '1' : '0');
+      const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob });
+      const data = await r.json();
+      if (data.ok) {
+        applyStatus(data);
+        if (mode === 'body') {
+          toast.textContent = '360° Body: ' + data.sectorsCount + '/8 angles (' + data.coveragePct + '%) · yaw ' + data.yawDeg + '°';
+          if (data.sectorsCount >= 8) {
+            scanning = false;
+            updateUi();
+            toast.textContent = '360° Body Scan Complete! Ready in ARES-Quest Live Body.';
+          }
+        } else {
+          toast.textContent = 'Face Scan: ' + data.faceFrames + ' frames (' + data.faceCoveragePct + '% face) — turn head gently left/right';
+          if (data.faceFrames >= 6 && data.faceCoveragePct >= 55) {
+            scanning = false;
+            updateUi();
+            toast.textContent = 'Face Scan Complete (blendshapes ready)! Put Quest back on.';
+          }
+        }
+      } else {
+        toast.textContent = 'Scan error: ' + (data.error || 'unknown');
+      }
+      return data;
+    } catch (e) {
+      toast.textContent = 'Upload error: ' + e.message;
+      return null;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function scanLoop() {
+    while (scanning) {
+      await sendOneFrame();
+      await new Promise(r => setTimeout(r, mode === 'face' ? 550 : 420));
+    }
+  }
+
+  tabBody.onclick = () => { scanning = false; mode = 'body'; updateUi(); toast.textContent = 'Stand full-body in view and spin slowly 360°'; };
+  tabFace.onclick = () => { scanning = false; mode = 'face'; updateUi(); toast.textContent = 'Remove headset, center face in oval, turn gently left & right'; };
+  btnCam.onclick = () => { facing = facing === 'user' ? 'environment' : 'user'; updateUi(); startCamera(); };
+  btnMirror.onclick = () => { mirror = !mirror; updateUi(); };
+  btnReset.onclick = async () => {
+    scanning = false; updateUi();
+    const r = await fetch('/studio/scan/reset?kind=' + mode, { method: 'POST' });
+    if (r.ok) applyStatus(await r.json());
+    toast.textContent = 'Cleared ' + mode + ' scan';
+  };
+  btnScan.onclick = () => {
+    scanning = !scanning;
+    updateUi();
+    if (scanning) scanLoop();
+  };
+
+  updateUi();
+  startCamera();
+  pollStatus();
+})();
+</script>
+</body>
+</html>`;
 
 async function fetchJson(url, opts = {}) {
   const r = await fetch(url, opts);
@@ -243,7 +452,7 @@ async function ensureSamService(onProgress) {
  *  - videoMp4 (if it has a coded video texture track — HEVC/AVC/VP9/AV1)
  *  - frameObjDir (per-frame OBJ + atlas PNGs, for edit baking)
  */
-async function extractAresVideo(aresPath, jobDir, ffExe) {
+async function extractAresVideo(aresPath, jobDir, ffExe, cropScene = true) {
   const raw = new Uint8Array(await readFile(aresPath));
   const f = Demuxer.parse(raw);
   const vid = Demuxer.textureVideo(f);
@@ -264,7 +473,7 @@ async function extractAresVideo(aresPath, jobDir, ffExe) {
 
   const videoMp4 = join(jobDir, "source.mp4");
   const fps = Math.max(1, Math.min(60, Math.round(f.header.fps || 15)));
-  const isSplitSceneMem = f.superblock?.meta?.["capture.sceneMemory"] === "split-1280x832" && vid.height >= 832;
+  const isSplitSceneMem = cropScene && f.superblock?.meta?.["capture.sceneMemory"] === "split-1280x832" && vid.height >= 832;
   const ffArgs = ["-y", "-hide_banner", "-loglevel", "error"];
   if (inFmtMap[vid.fourcc]) ffArgs.push("-f", inFmtMap[vid.fourcc]);
   ffArgs.push("-r", String(fps), "-i", rawStreamPath);
@@ -285,7 +494,8 @@ async function extractAresFramesToObjDir(aresPath, framesDir, ffExe) {
 
   // Decode video frames to PNGs if video-textured, else reuse static PNG atlas.
   if (vid) {
-    const { videoMp4 } = await extractAresVideo(aresPath, dirname(framesDir), ffExe);
+    // Bake keeps the full atlas because the existing UVs address both regions.
+    const { videoMp4 } = await extractAresVideo(aresPath, dirname(framesDir), ffExe, false);
     if (videoMp4) {
       await runChild(ffExe, [
         "-y", "-hide_banner", "-loglevel", "error",
@@ -297,56 +507,58 @@ async function extractAresFramesToObjDir(aresPath, framesDir, ffExe) {
     await writeFile(join(framesDir, "atlas-f00000.png"), atlas.bytes);
   }
 
-  const bits = f.superblock.quantBitsPos || 14;
-  const invScale = 1 / ((1 << bits) - 1);
   let frameIdx = 0;
-
-  for (const gop of f.gopIndex) {
-    const chunk = Demuxer.chunkAt(f, gop);
-    const aabb = chunk.aabb || f.superblock.aabb;
-    const bmin = aabb.min;
-    const sx = (aabb.max[0] - bmin[0]) * invScale;
-    const sy = (aabb.max[1] - bmin[1]) * invScale;
-    const sz = (aabb.max[2] - bmin[2]) * invScale;
-
-    const gBlocks = Demuxer.geometryBlocks(f, chunk);
-    let prevGeom = null;
-    for (const blk of gBlocks) {
-      const geom = blk.type === 0
-        ? decodeGeometryBlock(blk.data)
-        : decodePFrameBlock(blk.data, prevGeom);
-      prevGeom = geom;
-
-      const lines = [];
-      for (let i = 0; i < geom.vertexCount; i++) {
-        const x = (bmin[0] + geom.positionsQ[i * 4] * sx).toFixed(5);
-        const y = (bmin[1] + geom.positionsQ[i * 4 + 1] * sy).toFixed(5);
-        const z = (bmin[2] + geom.positionsQ[i * 4 + 2] * sz).toFixed(5);
-        lines.push(`v ${x} ${y} ${z}`);
-      }
-      if (geom.uvsQ) {
-        for (let i = 0; i < geom.vertexCount; i++) {
-          const u = (geom.uvsQ[i * 2] / 65535).toFixed(5);
-          const v = (1 - geom.uvsQ[i * 2 + 1] / 65535).toFixed(5);
-          lines.push(`vt ${u} ${v}`);
-        }
-      }
-      for (let t = 0; t < geom.indexCount; t += 3) {
-        const a = geom.indices[t] + 1;
-        const b = geom.indices[t + 1] + 1;
-        const c = geom.indices[t + 2] + 1;
-        if (geom.uvsQ) lines.push(`f ${a}/${a} ${b}/${b} ${c}/${c}`);
-        else lines.push(`f ${a} ${b} ${c}`);
-      }
-      const pad = String(frameIdx).padStart(5, "0");
-      await writeFile(join(framesDir, `mesh-f${pad}.obj`), lines.join("\n") + "\n", "utf8");
-      if (!vid && atlas && frameIdx > 0) {
-        await writeFile(join(framesDir, `atlas-f${pad}.png`), atlas.bytes);
-      }
-      frameIdx++;
+  for (const { geom, bmin, scale: [sx, sy, sz] } of bakeGeometryFrames(f)) {
+    const lines = [];
+    for (let i = 0; i < geom.vertexCount; i++) {
+      const x = (bmin[0] + geom.positionsQ[i * 4] * sx).toFixed(5);
+      const y = (bmin[1] + geom.positionsQ[i * 4 + 1] * sy).toFixed(5);
+      const z = (bmin[2] + geom.positionsQ[i * 4 + 2] * sz).toFixed(5);
+      lines.push(`v ${x} ${y} ${z}`);
     }
+    if (geom.uvsQ) {
+      for (let i = 0; i < geom.vertexCount; i++) {
+        const u = (geom.uvsQ[i * 2] / 65535).toFixed(5);
+        const v = (1 - geom.uvsQ[i * 2 + 1] / 65535).toFixed(5);
+        lines.push(`vt ${u} ${v}`);
+      }
+    }
+    for (let t = 0; t < geom.indexCount; t += 3) {
+      const a = geom.indices[t] + 1;
+      const b = geom.indices[t + 1] + 1;
+      const c = geom.indices[t + 2] + 1;
+      if (geom.uvsQ) lines.push(`f ${a}/${a} ${b}/${b} ${c}/${c}`);
+      else lines.push(`f ${a} ${b} ${c}`);
+    }
+    const pad = String(frameIdx).padStart(5, "0");
+    await writeFile(join(framesDir, `mesh-f${pad}.obj`), lines.join("\n") + "\n", "utf8");
+    if (!vid && atlas && frameIdx > 0) {
+      await writeFile(join(framesDir, `atlas-f${pad}.png`), atlas.bytes);
+    }
+    frameIdx++;
   }
   return { fps: Math.max(1, Math.round(f.header.fps || 15)), frameCount: frameIdx, hasVideo: !!vid };
+}
+
+export function* bakeGeometryFrames(file) {
+  const levels = (1 << (file.superblock.quantBitsPos || 14)) - 1;
+  for (const gop of file.gopIndex) {
+    const chunk = Demuxer.chunkAt(file, gop);
+    const { min, max } = chunk.gopAabb ?? file.superblock.aabb;
+    const scale = max.map((value, i) => (value - min[i]) / levels);
+    let geom;
+    for (const block of Demuxer.geometryBlocks(file, chunk)) {
+      if (block.type === 0) {
+        geom = decodeGeometryBlock(block.data);
+      } else {
+        if (!geom) throw new Error("Missing mesh keyframe at start of GOP");
+        const delta = decodePFrameBlock(block.data, geom.positionsQ);
+        geom = { ...geom, positionsQ: delta.positionsQ, uvsQ: delta.uvsQ ?? geom.uvsQ,
+          normalsQ: delta.normalsQ ?? geom.normalsQ };
+      }
+      yield { geom, bmin: min, scale };
+    }
+  }
 }
 
 async function runStudioJob(job) {
@@ -522,6 +734,8 @@ export function createStudioServer(opts = {}) {
         sendJson(res, 200, {
           ok: true,
           service: "ares-studio-upgrade",
+          version: 2,
+          scanEndpoints: true,
           port: opts.port || DEFAULT_PORT,
           ips: localLanIps(),
           ffmpeg: !!findFfmpeg(ROOT),
@@ -532,11 +746,124 @@ export function createStudioServer(opts = {}) {
         return;
       }
 
+      if (req.method === "POST" && pathname === "/studio/shutdown") {
+        const ra = req.socket?.remoteAddress || "";
+        if (ra !== "127.0.0.1" && ra !== "::1" && ra !== "::ffff:127.0.0.1") {
+          sendJson(res, 403, { error: "local shutdown only" });
+          return;
+        }
+        sendJson(res, 200, { ok: true });
+        server.close(() => process.exit(0));
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/studio/phone-scan") {
+        const html = Buffer.from(PHONE_SCAN_HTML, "utf8");
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": html.byteLength,
+          "Cache-Control": "no-store",
+        });
+        res.end(html);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/studio/remote/command") {
+        // Expire stale remote triggers after 90s so the phone never stays stuck scanning
+        if (remoteArm.active && Date.now() - remoteArm.updatedAt > 90000) remoteArm.active = false;
+        sendJson(res, 200, { ok: true, ...remoteArm });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/studio/remote/command") {
+        const activeParam = url.searchParams.get("active");
+        const modeParam = (url.searchParams.get("mode") || remoteArm.mode || "body").toLowerCase();
+        const flipParam = url.searchParams.get("flipX");
+        remoteArm.active = activeParam === "1" || activeParam === "true";
+        remoteArm.mode = modeParam === "face" ? "face" : "body";
+        if (flipParam !== null) remoteArm.flipX = flipParam === "1" || flipParam === "true";
+        remoteArm.updatedAt = Date.now();
+        sendJson(res, 200, { ok: true, ...remoteArm });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/studio/scan/status") {
+        const result = await runInstantHmrRequest({ action: "scan_status" });
+        sendJson(res, result?.ok ? 200 : 500, result || { ok: false, error: "worker error" });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/studio/scan/avatar.arav") {
+        const result = await runInstantHmrRequest({ action: "export_avatar" });
+        if (!result?.ok || !result.bin_b64) {
+          sendJson(res, 500, { ok: false, error: result?.error || "avatar export failed" });
+          return;
+        }
+        const bin = Buffer.from(result.bin_b64, "base64");
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": bin.byteLength,
+          "X-Ares-Scan-Pct": String(result.coveragePct ?? 0),
+          "X-Ares-Has-Face": result.hasFaceScan ? "1" : "0",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-store",
+        });
+        res.end(bin);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/studio/scan/reset") {
+        const kind = (url.searchParams.get("kind") || "all").toLowerCase();
+        const result = await runInstantHmrRequest({ action: "scan_reset", kind });
+        sendJson(res, result?.ok ? 200 : 500, result || { ok: false, error: "worker error" });
+        return;
+      }
+
+      if (req.method === "POST" && (pathname === "/studio/scan/body-frame" || pathname === "/studio/scan/face-frame")) {
+        const focalParam = Number(url.searchParams.get("focal") || 0);
+        const flipX = url.searchParams.get("flipX") === "1" || url.searchParams.get("flipX") === "true";
+        const source = url.searchParams.get("source") || "quest";
+        const jpgBuf = await readBody(req, 8 * 1024 * 1024);
+        if (jpgBuf.length < 128) { sendJson(res, 400, { ok: false, error: "empty image" }); return; }
+        const action = pathname === "/studio/scan/face-frame" ? "scan_face_frame" : "scan_body_frame";
+        const result = await runInstantHmrRequest({
+          action,
+          jpg_b64: jpgBuf.toString("base64"),
+          focal: Number.isFinite(focalParam) && focalParam > 10 ? focalParam : undefined,
+          flip_x: flipX,
+          source,
+        });
+        sendJson(res, result?.ok ? 200 : 500, result || { ok: false, error: "scan inference failed" });
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/studio/realtime-body") {
         const focal = Number(url.searchParams.get("focal") || 680);
+        const flipX = url.searchParams.get("flipX") === "1" || url.searchParams.get("flipX") === "true";
+        const useScan = url.searchParams.get("useScan") !== "0";
+        const enableBlendshapes = url.searchParams.get("blendshapes") !== "0";
+        const faceOverride = url.searchParams.get("faceOverride") === "1" || url.searchParams.get("faceOverride") === "true";
+        const jawOpen = Number(url.searchParams.get("jawOpen") || 0);
+        const blink = Number(url.searchParams.get("blink") || 0);
+        const smile = Number(url.searchParams.get("smile") || 0);
+        const browRaise = Number(url.searchParams.get("browRaise") || 0);
+        const format = (url.searchParams.get("format") || "arm2").toLowerCase();
         const jpgBuf = await readBody(req, 8 * 1024 * 1024);
         if (jpgBuf.length < 128) { sendJson(res, 400, { error: "empty image" }); return; }
-        const result = await runInstantHmrFrame(jpgBuf, Number.isFinite(focal) && focal > 10 ? focal : 680);
+        const result = await runInstantHmrRequest({
+          action: "realtime_body",
+          jpg_b64: jpgBuf.toString("base64"),
+          focal: Number.isFinite(focal) && focal > 10 ? focal : 680,
+          flip_x: flipX,
+          use_scan: useScan,
+          enable_blendshapes: enableBlendshapes,
+          face_override: faceOverride,
+          jaw_open: Number.isFinite(jawOpen) ? jawOpen : 0,
+          blink: Number.isFinite(blink) ? blink : 0,
+          smile: Number.isFinite(smile) ? smile : 0,
+          brow_raise: Number.isFinite(browRaise) ? browRaise : 0,
+          format,
+        });
         if (!result?.ok || !result.bin_b64) {
           sendJson(res, 500, { error: result?.error || "InstantHMR inference failed" });
           return;
@@ -546,6 +873,9 @@ export function createStudioServer(opts = {}) {
           "Content-Type": "application/octet-stream",
           "Content-Length": bin.byteLength,
           "X-Ares-Body-Ms": String(result.ms || 0),
+          "X-Ares-Body-Yaw": String(result.yawDeg ?? 0),
+          "X-Ares-Scan-Pct": String(result.scanCoveragePct ?? 0),
+          "X-Ares-Has-Face": result.hasFaceScan ? "1" : "0",
           "Access-Control-Allow-Origin": "*",
           "Cache-Control": "no-store",
         });
@@ -695,6 +1025,8 @@ if (resolve(process.argv[1] || "") === resolve(fileURLToPath(import.meta.url))) 
     const models = detectCachedModels();
     console.log(`[ares-studio] Tier 2 Studio Upgrade server listening on http://${host}:${port}`);
     console.log(`[ares-studio] LAN IPs: ${localLanIps().join(", ") || "localhost"} · USB: adb reverse tcp:${port} tcp:${port}`);
+    const firstIp = localLanIps()[0] || "localhost";
+    console.log(`[ares-studio] Phone 360° & Face Scanner: http://${firstIp}:${port}/studio/phone-scan`);
     console.log(`[ares-studio] Cached GPU models: ${Object.entries(models).filter(([, v]) => v).map(([k]) => k).join(", ") || "none"}`);
   });
 }

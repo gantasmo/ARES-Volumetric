@@ -35,12 +35,15 @@
  */
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, statSync } from "node:fs";
+import http from "node:http";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(fileURLToPath(import.meta.url)); // this file sits at the repo root
 const LOG_FILE = join(ROOT, "tools", "launch.log");
 const SERVE_JS = join(ROOT, "tools", "serve.mjs");
+const STUDIO_JS = join(ROOT, "tools", "studio-upgrade.mjs");
+const STUDIO_PORT = 8766;
 const CLI_JS = join(ROOT, "packages", "encoder", "dist", "cli.js");
 const BENCH_JS = join(ROOT, "bench", "dist", "run.js");
 const SAM_PS1 = join(ROOT, "tools", "sam-service", "run-sam-service.ps1");
@@ -177,16 +180,27 @@ const samePath = (a, b) =>
     ? resolvePath(a).toLowerCase() === resolvePath(b).toLowerCase()
     : resolvePath(a) === resolvePath(b);
 
+/** Lightweight local HTTP JSON probe via node:http (avoids Node 24 undici AbortSignal.timeout exit crash). */
+function probeLocalJson(port, path, timeoutMs = 600) {
+  return new Promise((resolve) => {
+    const req = http.get({ host: "127.0.0.1", port, path, agent: false, timeout: timeoutMs }, (res) => {
+      if (res.statusCode !== 200) { res.resume(); resolve(null); return; }
+      let data = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => { data += c; });
+      res.on("end", () => { try { resolve(JSON.parse(data)); } catch { resolve(null); } });
+    });
+    req.on("timeout", () => { req.destroy(); resolve(null); });
+    req.on("error", () => resolve(null));
+  });
+}
+
 /** A dev server for THIS checkout, or null. A server from another checkout on the port is
  *  skipped rather than reused, so the launcher never opens a different tree. */
 async function findServer(basePort) {
   for (let p = basePort; p < basePort + PORT_SPAN; p++) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${p}/__ares`, { signal: AbortSignal.timeout(600) });
-      if (!r.ok) continue;
-      const info = await r.json();
-      if (info.server === "ares-dev" && samePath(info.root ?? "", ROOT)) return p;
-    } catch { /* nothing of ours listening there */ }
+    const info = await probeLocalJson(p, "/__ares", 600);
+    if (info && info.server === "ares-dev" && samePath(info.root ?? "", ROOT)) return p;
   }
   return null;
 }
@@ -273,10 +287,52 @@ if (opts.mode === "bench") {
   if (code !== 0) fail(`bench run failed (exit ${code}). See ${LOG_FILE}.`);
 }
 
+async function ensureStudioServer(detach) {
+  if (!existsSync(STUDIO_JS)) return;
+  let info = await probeLocalJson(STUDIO_PORT, "/studio/health", 600);
+  if (info?.ok && info.scanEndpoints === true) {
+    log(`reusing PC Studio server on port ${STUDIO_PORT}`);
+    return;
+  }
+  if (info?.ok) {
+    log(`stopping outdated PC Studio server on port ${STUDIO_PORT}...`);
+    await new Promise((resolve) => {
+      const req = http.request({ host: "127.0.0.1", port: STUDIO_PORT, path: "/studio/shutdown", method: "POST", agent: false, timeout: 600 }, (res) => {
+        res.resume();
+        resolve();
+      });
+      req.on("timeout", () => { req.destroy(); resolve(); });
+      req.on("error", () => resolve());
+      req.end();
+    });
+    await new Promise((r) => setTimeout(r, 350));
+    info = await probeLocalJson(STUDIO_PORT, "/studio/health", 600);
+    if (info?.ok) {
+      log(`PC Studio on port ${STUDIO_PORT} is an older instance without /studio/shutdown; skipping spawn`);
+      return;
+    }
+  }
+  log("starting PC Studio server (port 8766) for Quest live 3D & phone scanner...");
+  const child = spawn(process.execPath, [STUDIO_JS, "--port", String(STUDIO_PORT), "--host", "0.0.0.0"], {
+    cwd: ROOT,
+    detached: true,
+    windowsHide: true,
+    stdio: "ignore",
+  });
+  child.unref();
+  for (let i = 0; i < 12; i++) {
+    await new Promise((r) => setTimeout(r, 250));
+    const ready = await probeLocalJson(STUDIO_PORT, "/studio/health", 600);
+    if (ready?.ok) { log(`PC Studio server up on port ${STUDIO_PORT}`); return; }
+  }
+}
+
 const port = await ensureServer(opts.port, opts.detach);
+if (opts.mode === "app") await ensureStudioServer(opts.detach);
 const url = `http://127.0.0.1:${port}${PAGE[opts.mode]}${query}`;
 if (opts.open) { openBrowser(url); log(`opened ${url}`); }
 else log(`ready at ${url}`);
 
-if (opts.detach || !ownsServer) process.exit(0); // the server outlives us; foreground waits on it
-log("serving: Ctrl-C to stop");
+if (!opts.detach && ownsServer) {
+  log("serving: Ctrl-C to stop");
+}

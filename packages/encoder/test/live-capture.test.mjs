@@ -30,6 +30,7 @@ import {
   unityPoseToAresCamera,
   unprojectFromCamera,
 } from "../dist/index.js";
+import { bakeGeometryFrames } from "../../../tools/studio-upgrade.mjs";
 import { createCaptureBridge, packLiveFrameEnvelope } from "../../../tools/capture-bridge.mjs";
 
 const near = (got, want, tol, label) =>
@@ -358,6 +359,18 @@ test("LiveVolumetricEncoder single-view masked sheets produces temporal I+P .are
       state = { ...state, positionsQ: p.positionsQ };
     }
     assert.equal(state.vertexCount, 32 * 32);
+
+    // A wider file box must not change the local GOP coordinates used by Bake.
+    const wide = { ...parsed, superblock: { ...parsed.superblock,
+      aabb: { min: [-50, -50, -50], max: [50, 50, 50] } } };
+    const baked = [...bakeGeometryFrames(wide)];
+    assert.equal(baked.length, 6);
+    assert.deepEqual(baked[0].bmin, chunk.gopAabb.min);
+    const levels = 2 ** parsed.superblock.quantBitsPos - 1;
+    assert.deepEqual(baked[0].scale, chunk.gopAabb.max.map((x, i) => (x - chunk.gopAabb.min[i]) / levels));
+    assert.deepEqual(baked[5].geom.positionsQ, state.positionsQ);
+    assert.deepEqual(baked[5].geom.indices, state.indices);
+    assert.deepEqual(baked[5].geom.uvsQ, state.uvsQ);
   } finally {
     await rm(work, { recursive: true, force: true });
   }
