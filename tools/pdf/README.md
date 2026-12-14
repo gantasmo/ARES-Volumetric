@@ -31,3 +31,7 @@ After generation it checks that the PDF can be parsed, every page contains extra
 This is a text-document exporter, not a full browser renderer. It rejects embedded images and Mermaid diagrams rather than silently dropping figures. For illustrated documents, use a browser/Pandoc workflow with the required image/diagram rendering. Raw HTML, math typesetting, custom CSS and deeply nested layouts are not supported. Review complicated tables before sharing.
 
 The repository's `AGENTS.md` records the user's preference: create or refresh companion PDFs for documents intended to show, share, or present.
+
+## Illustrated documents
+
+Use `python tools/pdf/export_illustrated.py docs/ares-technology-overview.md` for documents containing PNG, JPEG, or SVG figures. This renderer uses installed Chrome or Edge and preserves figure captions. It supports headings, paragraphs, and simple lists; use the text exporter for tables. Inspect every generated page for figure readability and page breaks.

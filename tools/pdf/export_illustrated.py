@@ -140,8 +140,8 @@ def md_to_html(md_text: str, base_dir: Path, title: str) -> str:
   * {{ box-sizing: border-box; }}
   body {{
     font-family: Arial, Helvetica, sans-serif;
-    font-size: 8.9pt;
-    line-height: 1.34;
+    font-size: 10pt;
+    line-height: 1.42;
     color: #1e293b;
     margin: 0;
   }}
@@ -186,7 +186,7 @@ def md_to_html(md_text: str, base_dir: Path, title: str) -> str:
     display: block;
     margin: 0 auto;
     max-width: 100%;
-    max-height: 1.75in;
+    max-height: 2.65in;
     width: auto;
     height: auto;
     border-radius: 2pt;
@@ -240,7 +240,9 @@ def main() -> int:
         return 1
     md_path = Path(sys.argv[1]).resolve()
     pdf_path = md_path.with_suffix(".pdf")
-    html_str = md_to_html(md_path.read_text(encoding="utf-8"), md_path.parent, md_path.name)
+    source = md_path.read_text(encoding="utf-8")
+    title = next((line[2:].strip() for line in source.splitlines() if line.startswith("# ")), md_path.stem)
+    html_str = md_to_html(source, md_path.parent, title)
     browser = find_browser()
 
     with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:

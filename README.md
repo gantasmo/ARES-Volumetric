@@ -21,6 +21,12 @@ Three companion documents summarize the project at different depths:
 [docs/briefing.md](docs/briefing.md) (plain-language overview), and
 [docs/ares-innovation-overview.md](docs/ares-innovation-overview.md) ([PDF](docs/ares-innovation-overview.pdf), concise technical overview of ARES Volumetric and ARES-Quest).
 
+## Technology documentation
+
+- [Illustrated technology overview](docs/ares-technology-overview.md) ([PDF](docs/ares-technology-overview.pdf)).
+- [Technical innovation overview](docs/ares-innovation-overview.md) ([PDF](docs/ares-innovation-overview.pdf)).
+- [Application opportunities](docs/ares-use-cases.md) ([PDF](docs/ares-use-cases.pdf)).
+
 ## Layout
 
 ```
